@@ -13,7 +13,8 @@ grep -v '^\s*#' apt-packages.txt | xargs sudo apt install -y
 if [ "$1" = "--dev" ]; then
   /usr/bin/python3 "$HERE/updater.py" --integrate
 else
-  REPO_URL="${MDVIEW_REPO:-$(git -C "$HERE" remote get-url origin 2>/dev/null || echo https://github.com/ms-gustavo/mdview.git)}"
+  # HTTPS de propósito: o repositório é público e a atualização em segundo plano não depende de chave SSH
+  REPO_URL="${MDVIEW_REPO:-https://github.com/ms-gustavo/mdview.git}"
   DEST="$HOME/.local/share/mdview"
   if [ -d "$DEST/.git" ]; then
     git -C "$DEST" remote set-url origin "$REPO_URL"

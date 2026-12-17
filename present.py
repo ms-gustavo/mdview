@@ -2,10 +2,10 @@
 import json
 import os
 
-from gi.repository import Gio, Gtk, WebKit2
+from gi.repository import Gtk, WebKit2
 
 import render
-from docview import build_page, file_uri
+from docview import PageGuard, build_page, file_uri, open_external
 
 
 class Presenter(Gtk.Window):
@@ -24,10 +24,11 @@ class Presenter(Gtk.Window):
         ucm.register_script_message_handler("mdview")
         ucm.connect("script-message-received::mdview", self.on_message)
         self.web = WebKit2.WebView.new_with_user_content_manager(ucm)
+        self.guard = PageGuard(self.web)
         self.web.connect("decide-policy", self.on_policy)
         self.add(self.web)
         base = file_uri(os.path.dirname(path)) + "/" if path else "file:///"
-        self.web.load_html(page, base)
+        self.guard.load(page, base)
         self.show_all()
         self.fullscreen()
         self.web.grab_focus()
@@ -46,9 +47,13 @@ class Presenter(Gtk.Window):
             return False
         action = decision.get_navigation_action()
         if action.get_navigation_type() != WebKit2.NavigationType.LINK_CLICKED:
+            if not self.guard.allow(action):
+                decision.ignore()
+                return True
             return False
         uri = action.get_request().get_uri()
         decision.ignore()
-        if not uri.startswith(("file://", "mdview://")) and "#" not in uri[:1]:
-            Gio.AppInfo.launch_default_for_uri(uri, None)
+        if uri.startswith(("file://", "mdview://")):
+            return True  # na apresentação, links locais não navegam
+        open_external(uri, self.get_transient_for())
         return True

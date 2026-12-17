@@ -80,6 +80,7 @@ class Palette(Gtk.Window):
         frame.add(box)
         self.add(frame)
         self.connect("key-press-event", self.on_key)
+        self.connect("destroy", self.on_destroy)
 
         self.on_changed(self.entry)
         self.show_all()
@@ -218,6 +219,13 @@ class Palette(Gtk.Window):
             self.move({"Down": 1, "Up": -1, "Page_Down": 8, "Page_Up": -8}[key])
             return True
         return False
+
+    def on_destroy(self, *_):
+        """Fechou (Esc, escolha ou janela-mãe): para o debounce e descarta a busca em andamento."""
+        self.generation += 1
+        if self.debounce:
+            GLib.source_remove(self.debounce)
+            self.debounce = None
 
     def on_key(self, _w, ev):
         if Gdk.keyval_name(ev.keyval) == "Escape":

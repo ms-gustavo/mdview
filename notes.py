@@ -31,21 +31,26 @@ def _stem(path):
 class NoteIndex:
     def __init__(self, root, ignored, exts):
         self.root, self.ignored, self.exts = root, ignored, exts
-        self._files = None
-        self._by_stem = None
-        self._tags = None
+        self._index = None      # (arquivos, {nome: [caminhos]}), trocado de uma vez só
+        self._tag_cache = {}    # caminho → (mtime, tamanho, tags)
 
     def invalidate(self):
-        self._files = self._by_stem = self._tags = None
+        # backlinks/tags rodam em thread: elas seguem com o índice que já pegaram, nunca veem um None no meio
+        self._index = None
+
+    def _snapshot(self):
+        index = self._index
+        if index is None:
+            files = list_markdown(self.root, self.ignored, self.exts)
+            by_stem = {}
+            for p in files:
+                by_stem.setdefault(_stem(p), []).append(p)
+            index = self._index = (files, by_stem)
+        return index
 
     @property
     def files(self):
-        if self._files is None:
-            self._files = list_markdown(self.root, self.ignored, self.exts)
-            self._by_stem = {}
-            for p in self._files:
-                self._by_stem.setdefault(_stem(p), []).append(p)
-        return self._files
+        return self._snapshot()[0]
 
     # ---------- wikilinks ----------
     def resolve(self, name, from_path=None):
@@ -60,8 +65,7 @@ class NoteIndex:
                 for c in (cand, *(cand + e for e in self.exts)):
                     if os.path.isfile(c):
                         return c
-        self.files  # garante o índice
-        cands = self._by_stem.get(_stem(name + ".md") if not name.lower().endswith(self.exts) else _stem(name), [])
+        cands = self._snapshot()[1].get(_stem(name + ".md") if not name.lower().endswith(self.exts) else _stem(name), [])
         if "/" in name:
             suffix = os.sep + name.lower().strip("/")
             cands = [c for c in cands if os.path.splitext(c)[0].lower().endswith(suffix)] or cands
@@ -116,22 +120,34 @@ class NoteIndex:
 
     # ---------- tags ----------
     def tags(self):
-        """{tag: [arquivos]} a partir do front matter."""
-        if self._tags is None:
-            tags = {}
-            for p in list(self.files):
-                try:
-                    with open(p, encoding="utf-8", errors="replace") as f:
-                        head = f.read(8192)
-                except OSError:
-                    continue
-                if not head.startswith("---"):
-                    continue
-                end = head.find("\n---", 3)
-                if end < 0:
-                    continue
-                data = render.parse_front_matter(head[3:end])
-                for t in render.tags_from_front_matter(data):
-                    tags.setdefault(t, []).append(p)
-            self._tags = tags
-        return self._tags
+        """{tag: [arquivos]} a partir do front matter. Relê só as notas que mudaram desde a última vez."""
+        tags, cache = {}, {}
+        for p in list(self.files):
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            hit = self._tag_cache.get(p)
+            if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+                found = hit[2]
+            else:
+                found = self._read_tags(p)
+            cache[p] = (st.st_mtime_ns, st.st_size, found)
+            for t in found:
+                tags.setdefault(t, []).append(p)
+        self._tag_cache = cache
+        return tags
+
+    @staticmethod
+    def _read_tags(path):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                head = f.read(8192)
+        except OSError:
+            return []
+        if not head.startswith("---"):
+            return []
+        end = head.find("\n---", 3)
+        if end < 0:
+            return []
+        return list(render.tags_from_front_matter(render.parse_front_matter(head[3:end])))

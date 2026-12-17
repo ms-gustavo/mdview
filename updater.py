@@ -19,6 +19,10 @@ BIN = os.path.join(HOME, ".local", "bin", "mdview")
 DESKTOP = os.path.join(DATA, "applications", "mdview.desktop")
 ICON_DIR = os.path.join(DATA, "icons", "hicolor")
 REPO_WEB = "https://github.com/ms-gustavo/mdview"
+REPO_HTTPS = REPO_WEB + ".git"
+# remotes SSH deste mesmo repositório: aberto pelo menu, sem chave no ssh-agent, o fetch falharia calado
+_SSH_REMOTES = {"git@github.com:ms-gustavo/mdview", "git@github.com:ms-gustavo/mdview.git",
+                "ssh://git@github.com/ms-gustavo/mdview", "ssh://git@github.com/ms-gustavo/mdview.git"}
 
 # sem prompts de senha nem de host desconhecido: em segundo plano, se precisar de interação, só falha
 _ENV = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="true",
@@ -77,6 +81,9 @@ def check_and_update():
     dirty, _ = _git("status", "--porcelain", "--untracked-files=no")
     if dirty:
         return {"status": "skipped", "reason": "há alterações locais na cópia instalada"}
+    url, _ = _git("remote", "get-url", "origin")
+    if url in _SSH_REMOTES:
+        _git("remote", "set-url", "origin", REPO_HTTPS)  # repositório público: HTTPS não precisa de chave
     _, err = _git("fetch", "--quiet", "origin", BRANCH, timeout=60)
     if err:
         return {"status": "error", "reason": f"não consegui buscar atualizações: {err.splitlines()[-1] if err else ''}"}

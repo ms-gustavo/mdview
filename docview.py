@@ -4,6 +4,7 @@ import html
 import json
 import os
 import re
+import secrets
 import urllib.parse
 
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango, WebKit2
@@ -42,15 +43,20 @@ def build_page(body, theme="auto", state=None, math=False, mermaid=False, html_c
     if html_class:
         attrs += f' class="{html_class}"'
     attrs += f' style="--maxw: {TEXT_WIDTHS.get(width, "880px")}"'
-    head = [f"<style>{STYLE}</style>"]
+    # Só os scripts do app levam o nonce: <script>, onerror=… e afins vindos do .md não rodam.
+    nonce = secrets.token_urlsafe(16)
+    csp = (f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline' file: data:; "
+           "img-src * data: file: blob:; media-src * data: file:; font-src file: data:; form-action 'none'")
+    head = [f'<meta http-equiv="Content-Security-Policy" content="{csp}">', f"<style>{STYLE}</style>"]
     if math:
-        head.append(f'<link rel="stylesheet" href="{KATEX_CSS}"><script src="{KATEX_JS}"></script>')
+        head.append(f'<link rel="stylesheet" href="{KATEX_CSS}"><script nonce="{nonce}" src="{KATEX_JS}"></script>')
     if mermaid:
-        head.append(f'<script src="{MERMAID_JS}"></script>')
-    st = json.dumps(dict(state or {}, theme=theme))
+        head.append(f'<script nonce="{nonce}" src="{MERMAID_JS}"></script>')
+    st = json.dumps(dict(state or {}, theme=theme)).replace("<", "\\u003c")
     return (
         f"<!doctype html><html{attrs}><head><meta charset='utf-8'>{''.join(head)}</head>"
-        f"<body>{body}<script>window.__mdview={st};</script><script>{SCRIPT}</script></body></html>"
+        f"<body>{body}<script nonce=\"{nonce}\">window.__mdview={st};</script>"
+        f"<script nonce=\"{nonce}\">{SCRIPT}</script></body></html>"
     )
 
 
@@ -71,6 +77,69 @@ def katex_inline_css():
 
     css = re.sub(r"url\(fonts/([^)]+)\)", font, css)
     return re.sub(r",\s*url\(\)\s*format\(\"(?:woff|truetype)\"\)", "", css)
+
+
+# ---------------------------------------------------------------------------
+# links e navegação
+# ---------------------------------------------------------------------------
+SAFE_SCHEMES = ("http", "https", "mailto")
+RUNNABLE_EXT = (".desktop", ".sh", ".bash", ".zsh", ".run", ".appimage", ".bin", ".exe", ".bat", ".cmd",
+                ".com", ".jar", ".msi", ".deb", ".rpm", ".py", ".pl", ".rb")
+
+
+class PageGuard:
+    """Deixa o WebView carregar só a página que o app montou; o resto (meta refresh, location=…) é barrado."""
+
+    def __init__(self, web):
+        self.web = web
+        self.base = self.expected = None
+
+    def load(self, page, base):
+        self.base = self.expected = base
+        self.web.load_html(page, base)
+
+    def allow(self, action):
+        """Navegação que não é clique em link: só a carga que o próprio app pediu."""
+        uri = action.get_request().get_uri()
+        if self.expected is not None and uri == self.expected:
+            self.expected = None
+            return True
+        return False
+
+
+def open_external(uri, parent=None):
+    """Abre um link que não é nota: web e email direto; arquivo executável mostra a pasta; resto pergunta."""
+    scheme = (GLib.uri_parse_scheme(uri) or "").lower()
+    if scheme in SAFE_SCHEMES:
+        _launch(uri, parent)
+    elif scheme == "file":
+        path = Gio.File.new_for_uri(uri).get_path() or ""
+        if not os.path.exists(path):
+            _launch(uri, parent)  # o próprio GIO avisa que não existe
+        elif os.path.isfile(path) and (path.lower().endswith(RUNNABLE_EXT) or os.access(path, os.X_OK)):
+            _launch(file_uri(os.path.dirname(path)), parent)  # nunca executa: só mostra onde está
+        else:
+            _launch(uri, parent)  # imagens, PDFs… → app padrão
+    elif scheme in ("javascript", "data", "about", "blob", ""):
+        return
+    else:
+        dlg = Gtk.MessageDialog(transient_for=parent, modal=True, message_type=Gtk.MessageType.QUESTION,
+                                buttons=Gtk.ButtonsType.NONE, text="Abrir este link em outro aplicativo?")
+        dlg.format_secondary_text(uri if len(uri) <= 300 else uri[:300] + "…")
+        dlg.add_buttons("Cancelar", Gtk.ResponseType.CANCEL, "Abrir", Gtk.ResponseType.OK)
+        dlg.set_default_response(Gtk.ResponseType.CANCEL)
+        ok = dlg.run() == Gtk.ResponseType.OK
+        dlg.destroy()
+        if ok:
+            _launch(uri, parent)
+
+
+def _launch(uri, parent):
+    try:
+        Gio.AppInfo.launch_default_for_uri(uri, None)
+    except GLib.Error as e:
+        if parent is not None and hasattr(parent, "toast"):
+            parent.toast(f"Não consegui abrir: {e.message}")
 
 
 EMPTY_MSG = "Escolha um arquivo .md na barra lateral  ·  Ctrl+P para buscar  ·  F1 mostra os atalhos"
@@ -131,6 +200,7 @@ class DocView(Gtk.Box):
         self.web = WebKit2.WebView.new_with_user_content_manager(ucm)
         self.web.get_settings().set_enable_developer_extras(True)  # botão direito → Inspecionar
         self.web.set_zoom_level(app.cfg["zoom"])
+        self.guard = PageGuard(self.web)
         self.web.connect("decide-policy", self.on_policy)
         self.web.connect("load-changed", self.on_load_changed)
         self.web.connect("button-press-event", self.on_mouse_button)
@@ -195,7 +265,7 @@ class DocView(Gtk.Box):
         if self.monitor:
             self.monitor.cancel()
             self.monitor = None
-        self.web.load_html(build_page(f"<p class='empty'>{msg}</p>", self.app.cfg["theme"]), "file:///")
+        self.guard.load(build_page(f"<p class='empty'>{msg}</p>", self.app.cfg["theme"]), "file:///")
         self.update_status()
         self.app.doc_changed(self, False)
 
@@ -218,7 +288,7 @@ class DocView(Gtk.Box):
         git = gitinfo.changes(path) if self.app.cfg["git_marks"] else None
         self.info = {"words": doc["words"], "minutes": doc["minutes"], "git": git}
         self.tab_label.set_text(os.path.basename(path), pretty(path))
-        self.web.load_html(self.page(doc, scroll, anchor, git), file_uri(os.path.dirname(path)) + "/")
+        self.guard.load(self.page(doc, scroll, anchor, git), file_uri(os.path.dirname(path)) + "/")
         if changed:
             if push:
                 self.push_history(path)
@@ -239,7 +309,7 @@ class DocView(Gtk.Box):
         name = os.path.basename(path)
         self.tab_label.set_text(f"{name} @ {commit[:7]}", f"{pretty(path)}\n{commit[:7]} · {date} · {subject}",
                                 snapshot=True)
-        self.web.load_html(self.page(doc, scroll), file_uri(os.path.dirname(path)) + "/")
+        self.guard.load(self.page(doc, scroll), file_uri(os.path.dirname(path)) + "/")
         self.update_status()
         self.app.doc_changed(self, True)
 
@@ -429,6 +499,9 @@ class DocView(Gtk.Box):
             return False
         action = decision.get_navigation_action()
         if action.get_navigation_type() != WebKit2.NavigationType.LINK_CLICKED:
+            if not self.guard.allow(action):
+                decision.ignore()  # meta refresh, location = … vindos do .md
+                return True
             return False
         uri = action.get_request().get_uri()
         decision.ignore()
@@ -457,5 +530,5 @@ class DocView(Gtk.Box):
         elif target.startswith("file://") and os.path.isdir(Gio.File.new_for_uri(target).get_path() or ""):
             self.app.set_root(Gio.File.new_for_uri(target).get_path())
         else:
-            Gio.AppInfo.launch_default_for_uri(uri, None)  # http(s), imagens, PDFs… → app padrão
+            open_external(uri, self.get_toplevel())
         return True

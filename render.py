@@ -157,7 +157,7 @@ def _build():
     md.use(front_matter_plugin)
     md.use(footnote_plugin)
     md.use(tasklists_plugin, enabled=False)
-    md.use(dollarmath_plugin, allow_space=False, double_inline=True)
+    md.use(dollarmath_plugin, allow_space=False, allow_digits=False, double_inline=True)  # "R$50 e R$60" não vira fórmula
     md.use(anchors_plugin, min_level=1, max_level=6)
     md.use(deflist_plugin)
     md.inline.ruler.before("link", "wikilink", _wikilink_rule)

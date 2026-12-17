@@ -86,8 +86,9 @@ O_TITLE, O_ID = range(2)
 
 
 class Viewer(Gtk.Window):
-    def __init__(self, target=None):
-        super().__init__()
+    def __init__(self, application, target=None, cwd=None):
+        super().__init__(application=application)
+        self.cwd = cwd or os.getcwd()
         self.cfg = config.load()
         self.root = None
         self.active = None          # DocView da aba em foco
@@ -121,7 +122,6 @@ class Viewer(Gtk.Window):
 
         self.connect("key-press-event", self.on_key)
         self.connect("delete-event", self.on_close)
-        self.connect("destroy", Gtk.main_quit)
 
         self.start(target)
 
@@ -445,9 +445,9 @@ class Viewer(Gtk.Window):
                 return
             target = None
         if target:
-            target = os.path.abspath(os.path.expanduser(target))
+            target = os.path.join(self.cwd, os.path.expanduser(target))
         else:
-            cwd = os.getcwd()
+            cwd = self.cwd
             if cwd not in (os.path.expanduser("~"), "/"):
                 target = cwd  # rodou "mdview" dentro de uma pasta
             elif self.restore_session():
@@ -464,6 +464,19 @@ class Viewer(Gtk.Window):
         else:
             self.set_root(os.path.expanduser("~"))
             self.new_tab().show_empty(f"Arquivo não encontrado: {html.escape(target)}")
+
+    def open_from_command_line(self, target, cwd):
+        """Outro "mdview arquivo.md" com o app já aberto: abre aqui, numa aba nova."""
+        if target and target != "--restore":
+            path = os.path.abspath(os.path.join(cwd, os.path.expanduser(target)))
+            if os.path.isdir(path):
+                self.set_root(path)
+            elif os.path.isfile(path):
+                empty = self.active and not self.active.path and not self.active.snapshot
+                self.open_file(path, where="here" if empty else "tab")
+            else:
+                self.toast(f"Arquivo não encontrado: {pretty(path)}")
+        Gtk.Window.present(self)  # self.present é o modo apresentação
 
     def restore_session(self):
         tabs = self.cfg.get("tabs") or {}
@@ -655,7 +668,7 @@ class Viewer(Gtk.Window):
         if doc is not self.active:
             return
         if changed and doc.path and not self.restoring:
-            if not doc.path.startswith(self.root + os.sep):
+            if not doc.path.startswith(self.root.rstrip(os.sep) + os.sep):
                 self.set_root(project_root(doc.path))  # arquivo fora da pasta atual: muda a raiz
             else:
                 self.reveal(doc.path)
@@ -798,7 +811,7 @@ class Viewer(Gtk.Window):
         return False
 
     def find_iter(self, path, expand=False):
-        if not path.startswith(self.root + os.sep):
+        if not path.startswith(self.root.rstrip(os.sep) + os.sep):
             return None
         it = None
         for part in os.path.relpath(path, self.root).split(os.sep):
@@ -984,7 +997,7 @@ class Viewer(Gtk.Window):
         if not out.lower().endswith(".pdf"):
             out += ".pdf"
         settings = Gtk.PrintSettings()
-        settings.set_printer("Print to File")
+        settings.set_printer(GLib.dgettext("gtk30", "Print to File"))  # o GTK traduz o nome da impressora
         settings.set(Gtk.PRINT_SETTINGS_OUTPUT_FILE_FORMAT, "pdf")
         settings.set(Gtk.PRINT_SETTINGS_OUTPUT_URI, file_uri(out))
         setup = Gtk.PageSetup()
@@ -1400,6 +1413,30 @@ class Viewer(Gtk.Window):
         return False
 
 
+APP_ID = "io.github.ms_gustavo.mdview"
+
+
+class App(Gtk.Application):
+    """Uma instância só: um segundo "mdview arquivo.md" manda o arquivo para a janela que já existe,
+    e assim só um processo grava o config.json (antes o último a fechar apagava os favoritos do outro)."""
+
+    def __init__(self):
+        # cópia de desenvolvimento (fora do install.sh) não se mistura com a instalada
+        app_id = APP_ID if updater.is_managed() else APP_ID + ".Dev"
+        super().__init__(application_id=app_id, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        self.window = None
+
+    def do_command_line(self, cmdline):
+        args = cmdline.get_arguments()[1:]
+        target = args[0] if args else None
+        cwd = cmdline.get_cwd() or os.getcwd()
+        if self.window is None:
+            self.window = Viewer(self, target, cwd)
+        else:
+            self.window.open_from_command_line(target, cwd)
+        return 0
+
+
 def main():
     GLib.set_prgname("mdview")       # liga a janela ao mdview.desktop (ícone certo na dock)
     GLib.set_application_name("mdview")
@@ -1408,8 +1445,7 @@ def main():
         Gtk.Window.set_default_icon_list(icons)
     else:
         Gtk.Window.set_default_icon_name("mdview")
-    Viewer(sys.argv[1] if len(sys.argv) > 1 else None)
-    Gtk.main()
+    sys.exit(App().run(sys.argv))
 
 
 if __name__ == "__main__":

@@ -12,12 +12,13 @@ com abas, visão lado a lado, links entre notas e integração com git.
 ## Instalar
 
 ```bash
-git clone git@github.com:ms-gustavo/mdview.git && cd mdview && bash install.sh
+git clone https://github.com/ms-gustavo/mdview.git && cd mdview && bash install.sh
 ```
 
 O `install.sh` instala os pacotes do apt (lista em `apt-packages.txt`), clona o repositório em
 `~/.local/share/mdview`, cria o comando `mdview`, o ícone e o atalho no menu de apps, e deixa o mdview
-como app padrão para `.md`. A pasta onde você clonou pode ser apagada depois.
+como app padrão para `.md`. A pasta onde você clonou pode ser apagada depois. A cópia instalada busca
+atualizações por HTTPS (o repositório é público), então funciona aberta pelo menu, sem chave SSH carregada.
 
 ## Atualização automática
 
@@ -38,6 +39,9 @@ mdview ~/notas    # abre a pasta
 mdview            # pasta atual, ou a última sessão se rodar da home / pelo menu
 ```
 
+Com o mdview já aberto, `mdview outro.md` abre o arquivo numa aba nova da janela que existe (uma instância só,
+para as duas não sobrescreverem a configuração uma da outra).
+
 **F1** mostra todos os atalhos. **Ctrl+Shift+P** abre a paleta com todos os comandos.
 
 ## Leitura
@@ -48,6 +52,9 @@ mdview            # pasta atual, ou a última sessão se rodar da home / pelo me
 - Alerts do GitHub: `> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`
 - Front matter YAML como tabela; as `tags` viram botões que listam as notas com a mesma tag
 - Clique numa imagem para ampliar (clique de novo para ver no tamanho real)
+- HTML dentro do `.md` é exibido, mas scripts dele não rodam e a página não navega sozinha
+- Links: web e email abrem direto; outros protocolos (`ssh:`, `vscode:`…) pedem confirmação; arquivo executável
+  ou `.desktop` não roda: abre a pasta onde ele está
 - Barra de status com palavras, tempo de leitura e situação no git
 - Largura do texto, tema e **modo foco** (F11: tela cheia, sem barras) no menu **Visual**
 
