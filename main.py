@@ -37,7 +37,7 @@ from present import Presenter  # noqa: E402
 
 IGNORED_DIRS = {"node_modules", "__pycache__"}
 ICON_SVG = os.path.join(os.path.dirname(os.path.realpath(__file__)), "assets", "icon", "mdview.svg")
-ICON_PNG = os.path.join(os.path.dirname(ICON_SVG), "mdview-256.png")
+ICON_PNG = os.path.join(os.path.dirname(ICON_SVG), "mdview-512.png")
 
 
 def load_logo(size):

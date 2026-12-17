@@ -92,9 +92,11 @@ def check_and_update():
         return {"status": "error", "reason": f"não consegui aplicar a atualização: {err}"}
     new, _ = _git("rev-parse", "--short", "HEAD")
     changes, _ = _git("log", "--format=%s", f"{old}..{new}")
+    # ícone/atalho podem ter mudado: roda a integração do código novo, não a já carregada na memória
     try:
-        integrate()  # ícone/atalho podem ter mudado
-    except OSError:
+        subprocess.run([sys.executable, os.path.join(APP_DIR, "updater.py"), "--integrate"],
+                       capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
         pass
     return {"status": "updated", "old": old, "new": new,
             "changes": [c for c in (changes or "").splitlines() if c][:10],
@@ -110,9 +112,11 @@ def integrate():
     os.chmod(tmp, 0o755)
     os.replace(tmp, BIN)
 
-    svg = os.path.join(APP_DIR, "assets", "icon", "mdview.svg")
-    png = os.path.join(APP_DIR, "assets", "icon", "mdview-256.png")
-    for src, sub in ((svg, "scalable/apps/mdview.svg"), (png, "256x256/apps/mdview.png")):
+    icons = os.path.join(APP_DIR, "assets", "icon")
+    pairs = [(os.path.join(icons, "mdview.svg"), "scalable/apps/mdview.svg")]
+    pairs += [(os.path.join(icons, f"mdview-{n}.png"), f"{n}x{n}/apps/mdview.png")
+              for n in (32, 48, 64, 128, 256, 512)]
+    for src, sub in pairs:
         if os.path.isfile(src):
             dst = os.path.join(ICON_DIR, sub)
             os.makedirs(os.path.dirname(dst), exist_ok=True)

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/icon/mdview.svg" width="128" alt="logo do mdview">
+  <img src="assets/icon/mdview-256.png" width="128" alt="logo do mdview">
 </p>
 
 <h1 align="center">mdview</h1>
