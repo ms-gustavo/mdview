@@ -1,0 +1,48 @@
+"""Estado salvo entre sessões em ~/.config/mdview/config.json."""
+import json
+import os
+
+PATH = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "mdview", "config.json")
+
+DEFAULTS = {
+    "width": 1200,
+    "height": 1000,
+    "maximized": False,
+    "pane": 280,
+    "zoom": 1.0,
+    "theme": "auto",          # auto | light | dark
+    "sidebar": True,
+    "sidebar_tab": "files",   # files | outline
+    "last_root": None,
+    "last_file": None,
+    "favorites": [],
+    "recent": [],
+    "editor": "",             # ex.: "code" ou "gnome-text-editor"; vazio = detectar
+    "tabs": None,             # abas abertas na última sessão (esquerda/direita)
+    "text_width": "normal",   # narrow | normal | wide | full
+    "sync_scroll": False,     # rolagem sincronizada entre os lados
+    "git_marks": True,        # destacar mudanças não commitadas
+}
+
+
+def load():
+    cfg = dict(DEFAULTS)
+    try:
+        with open(PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            cfg.update({k: v for k, v in data.items() if k in DEFAULTS})
+    except (OSError, ValueError):
+        pass
+    return cfg
+
+
+def save(cfg):
+    try:
+        os.makedirs(os.path.dirname(PATH), exist_ok=True)
+        tmp = PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=2, ensure_ascii=False)
+        os.replace(tmp, PATH)
+    except OSError:
+        pass

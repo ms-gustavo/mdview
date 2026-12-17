@@ -1,0 +1,144 @@
+:root {
+  color-scheme: light;
+  --fg: #1f2328; --bg: #ffffff; --muted: #59636e; --border: #d0d7de;
+  --code-bg: #f6f8fa; --inline-code: rgba(175, 184, 193, .25); --link: #0969da;
+  --note: #0969da; --tip: #1a7f37; --important: #8250df; --warning: #9a6700; --caution: #d1242f;
+  --btn-bg: #ffffff; --mark: #fff8c5;
+}
+:root[data-theme=dark] {
+  color-scheme: dark;
+  --fg: #e6edf3; --bg: #0d1117; --muted: #9198a1; --border: #30363d;
+  --code-bg: #161b22; --inline-code: rgba(101, 108, 118, .3); --link: #4493f8;
+  --note: #4493f8; --tip: #3fb950; --important: #ab7df8; --warning: #d29922; --caution: #f85149;
+  --btn-bg: #21262d; --mark: #bb800926;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme=light]) {
+    color-scheme: dark;
+    --fg: #e6edf3; --bg: #0d1117; --muted: #9198a1; --border: #30363d;
+    --code-bg: #161b22; --inline-code: rgba(101, 108, 118, .3); --link: #4493f8;
+    --note: #4493f8; --tip: #3fb950; --important: #ab7df8; --warning: #d29922; --caution: #f85149;
+    --btn-bg: #21262d; --mark: #bb800926;
+  }
+}
+
+html { background: var(--bg); }
+body {
+  font: 16px/1.65 -apple-system, "Segoe UI", Ubuntu, Cantarell, "Noto Sans", sans-serif;
+  max-width: var(--maxw, 880px); margin: 0 auto; padding: 32px 40px 120px;
+  color: var(--fg); background: var(--bg); word-wrap: break-word;
+}
+h1, h2 { border-bottom: 1px solid var(--border); padding-bottom: .3em; }
+h1, h2, h3, h4, h5, h6 { margin: 1.6em 0 .6em; line-height: 1.25; scroll-margin-top: 16px; }
+h1:first-child, .frontmatter + h1 { margin-top: .4em; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+mark { background: var(--mark); color: inherit; }
+
+code, pre { font-family: "Ubuntu Mono", "JetBrains Mono", "DejaVu Sans Mono", monospace; font-size: .92em; }
+code { background: var(--inline-code); padding: .15em .4em; border-radius: 6px; }
+pre {
+  position: relative; background: var(--code-bg); padding: 14px 16px;
+  border-radius: 8px; overflow-x: auto; line-height: 1.45;
+}
+pre code { background: none; padding: 0; font-size: 1em; }
+pre .copy {
+  user-select: none; -webkit-user-select: none;
+  position: absolute; top: 8px; right: 8px; opacity: 0; transition: opacity .15s;
+  font: 12px sans-serif; padding: 3px 9px; cursor: pointer;
+  color: var(--muted); background: var(--btn-bg); border: 1px solid var(--border); border-radius: 6px;
+}
+pre:hover .copy { opacity: 1; }
+pre.mermaid { background: none; text-align: center; }
+
+blockquote { margin: 0 0 1em; padding: 0 1em; color: var(--muted); border-left: 4px solid var(--border); }
+.alert { color: var(--fg); border-left-color: var(--c); }
+.alert-title { color: var(--c); font-weight: 600; margin-bottom: .3em; }
+.alert-note { --c: var(--note); }
+.alert-tip { --c: var(--tip); }
+.alert-important { --c: var(--important); }
+.alert-warning { --c: var(--warning); }
+.alert-caution { --c: var(--caution); }
+
+table { border-collapse: collapse; margin: 1em 0; display: block; overflow-x: auto; max-width: 100%; }
+th, td { border: 1px solid var(--border); padding: 6px 13px; }
+th { background: var(--code-bg); font-weight: 600; }
+table.frontmatter { font-size: .88em; color: var(--muted); margin-top: 0; }
+table.frontmatter th { text-align: left; }
+
+img { max-width: 100%; }
+hr { border: 0; border-top: 1px solid var(--border); margin: 2em 0; }
+.task-list-item { list-style: none; }
+.task-list-item-checkbox { margin: 0 .45em 0 -1.4em; vertical-align: middle; }
+.footnotes { font-size: .88em; color: var(--muted); }
+.footnotes-sep { margin-top: 3em; }
+dt { font-weight: 600; }
+dd { margin-left: 1.5em; }
+.math.block { overflow-x: auto; margin: 1em 0; }
+.empty { color: var(--muted); text-align: center; margin-top: 30vh; }
+.truncated { color: var(--caution); font-weight: 600; }
+
+/* ---- wikilinks e tags ---- */
+a.wikilink { border-bottom: 1px dotted var(--link); }
+a.wikilink:hover { text-decoration: none; border-bottom-style: solid; }
+a.wikilink.missing { color: var(--caution); border-bottom: 1px dashed var(--caution); cursor: help; }
+a.tag {
+  display: inline-block; padding: 0 .55em; margin: 0 .15em .15em 0; border-radius: 1em;
+  font-size: .92em; background: var(--inline-code); color: var(--fg);
+}
+a.tag:hover { text-decoration: none; background: var(--border); }
+
+/* ---- marcas do git (mudanças desde o último commit) ---- */
+.git-add, .git-mod, .git-del { position: relative; }
+.git-add::before, .git-mod::before {
+  content: ""; position: absolute; left: -20px; top: 2px; bottom: 2px; width: 4px; border-radius: 2px;
+}
+.git-add::before { background: var(--tip); }
+.git-mod::before { background: var(--note); }
+.git-del::after {
+  content: ""; position: absolute; left: -24px; top: -7px;
+  border: 6px solid transparent; border-left: 8px solid var(--caution);
+}
+li.git-add::before, li.git-mod::before { left: -38px; }
+li.git-del::after { left: -42px; }
+
+/* ---- imagem ampliada ---- */
+img { cursor: zoom-in; }
+a img { cursor: pointer; }
+.lightbox {
+  position: fixed; inset: 0; z-index: 1000; background: rgba(0, 0, 0, .85);
+  display: flex; align-items: center; justify-content: center; cursor: zoom-out;
+}
+.lightbox img { max-width: 94vw; max-height: 94vh; cursor: zoom-in; box-shadow: 0 8px 40px rgba(0,0,0,.5); }
+.lightbox.natural { overflow: auto; align-items: flex-start; justify-content: flex-start; }
+.lightbox.natural img { max-width: none; max-height: none; cursor: zoom-out; margin: auto; }
+
+/* ---- apresentação ---- */
+html.present, html.present body { height: 100%; overflow: hidden; }
+html.present body { max-width: none; margin: 0; padding: 0; font-size: clamp(18px, 2.3vw, 40px); }
+html.present .slide {
+  position: fixed; inset: 0; padding: 7vh 9vw; box-sizing: border-box; overflow: auto;
+  display: flex; flex-direction: column; justify-content: center;
+  opacity: 0; pointer-events: none; transition: opacity .2s;
+}
+html.present .slide.active { opacity: 1; pointer-events: auto; }
+html.present .slide > :first-child { margin-top: 0; }
+html.present h1 { font-size: 2.2em; border: 0; }
+html.present h2 { font-size: 1.7em; border: 0; }
+html.present pre { font-size: .75em; }
+html.present .slide-counter {
+  position: fixed; right: 2vw; bottom: 2vh; font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums;
+}
+
+@media print {
+  :root, :root[data-theme=dark] {
+    color-scheme: light;
+    --fg: #1f2328; --bg: #ffffff; --muted: #59636e; --border: #d0d7de;
+    --code-bg: #f6f8fa; --inline-code: rgba(175, 184, 193, .25); --link: #0969da;
+  }
+  body { max-width: none; padding: 0; }
+  pre .copy { display: none; }
+  .git-add::before, .git-mod::before, .git-del::after { display: none; }
+  pre, blockquote, table, img { break-inside: avoid; }
+  h1, h2, h3 { break-after: avoid; }
+}
