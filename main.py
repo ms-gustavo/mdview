@@ -11,6 +11,7 @@ if not sys.stderr or not sys.stderr.isatty():
     sys.stderr = open(_log, "a", buffering=1)
 
 import html  # noqa: E402
+import json  # noqa: E402
 import shlex  # noqa: E402
 import shutil  # noqa: E402
 import subprocess  # noqa: E402
@@ -29,11 +30,17 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import commands as cmds  # noqa: E402
 import config  # noqa: E402
 import gitinfo  # noqa: E402
+import highlights  # noqa: E402
+import remote  # noqa: E402
+import speech  # noqa: E402
 import updater  # noqa: E402
+from changelog import ChangelogWindow  # noqa: E402
 from docview import MD_EXT, DocView, file_uri, pretty  # noqa: E402
+from graph import GraphWindow  # noqa: E402
 from notes import NoteIndex  # noqa: E402
 from palette import Item, Palette  # noqa: E402
 from present import Presenter  # noqa: E402
+import render  # noqa: E402
 
 IGNORED_DIRS = {"node_modules", "__pycache__"}
 ICON_SVG = os.path.join(os.path.dirname(os.path.realpath(__file__)), "assets", "icon", "mdview.svg")
@@ -73,6 +80,10 @@ def project_root(path):
     return folder
 
 
+def is_url(text):
+    return text.lower().startswith(("http://", "https://", "github.com/", "www.github.com/"))
+
+
 def gtk_theme_exists(name):
     if name == "Adwaita":
         return True
@@ -104,6 +115,8 @@ class Viewer(Gtk.Window):
         self.index = None           # NoteIndex da pasta raiz
         self.links_gen = 0
         self.updating = False
+        self.reader = None          # leitura em voz alta em andamento: (DocView, speech.Reader)
+        self.graph_window = None
 
         provider = Gtk.CssProvider()
         provider.load_from_data(APP_CSS)
@@ -139,6 +152,14 @@ class Viewer(Gtk.Window):
             "quick-open": self.palette_files,
             "search-all": self.palette_content,
             "tags": self.palette_tags,
+            "filter": self.palette_filter,
+            "graph": self.show_graph,
+            "broken-links": self.broken_links,
+            "open-url": self.ask_url,
+            "read-aloud": self.toggle_read_aloud,
+            "highlights": self.palette_highlights,
+            "git-compare": self.git_compare,
+            "changelog": self.show_changelog,
             "open-file": lambda: self.choose(folder=False),
             "open-folder": lambda: self.choose(folder=True),
             "go-up": self.go_up,
@@ -278,7 +299,14 @@ class Viewer(Gtk.Window):
         cmd_item(sec, "open-folder")
         cmd_item(sec, "quick-open", "Buscar arquivo")
         cmd_item(sec, "search-all", "Buscar em todos os .md")
-        cmd_item(sec, "tags", "Filtrar por tag…")
+        cmd_item(sec, "filter", "Filtrar notas (tag, status…)")
+        cmd_item(sec, "open-url", "Abrir de uma URL…")
+        menu.append_section(None, sec)
+
+        sec = Gio.Menu()
+        cmd_item(sec, "graph")
+        cmd_item(sec, "broken-links", "Links quebrados")
+        cmd_item(sec, "highlights", "Meus destaques")
         menu.append_section(None, sec)
 
         sec = Gio.Menu()
@@ -310,12 +338,14 @@ class Viewer(Gtk.Window):
         cmd_item(sec, "pdf")
         cmd_item(sec, "html")
         cmd_item(sec, "present", "Apresentar como slides")
+        cmd_item(sec, "read-aloud", "Ler em voz alta")
         menu.append_section(None, sec)
 
         sec = Gio.Menu()
         git = Gio.Menu()
         git.append("Destacar mudanças não commitadas", "win.gitmarks")
         cmd_item(git, "git-history", "Histórico do arquivo…")
+        cmd_item(git, "git-compare", "Comparar com uma versão…")
         sec.append_submenu("Git", git)
         view = Gio.Menu()
         themes = Gio.Menu()
@@ -333,6 +363,7 @@ class Viewer(Gtk.Window):
         menu.append_section(None, sec)
 
         sec = Gio.Menu()
+        cmd_item(sec, "changelog", "Novidades")
         cmd_item(sec, "check-updates")
         sec.append("Atualizar automaticamente", "win.autoupdate")
         cmd_item(sec, "about")
@@ -439,11 +470,18 @@ class Viewer(Gtk.Window):
         if self.cfg["auto_update"] and updater.is_managed():
             GLib.timeout_add_seconds(8, lambda: (self.check_updates(), False)[1])
             GLib.timeout_add_seconds(UPDATE_EVERY_SECONDS, lambda: (self.check_updates(), True)[1])
+        GLib.timeout_add(600, lambda: (self.changelog_if_new(), False)[1])
 
         if target == "--restore":  # reinício depois de uma atualização
             if self.restore_session():
                 return
             target = None
+        if target and is_url(target):
+            if not self.restore_session():
+                self.set_root(self.cwd)
+                self.new_tab().show_empty()
+            self.open_url(target, where="tab")
+            return
         if target:
             target = os.path.join(self.cwd, os.path.expanduser(target))
         else:
@@ -467,7 +505,9 @@ class Viewer(Gtk.Window):
 
     def open_from_command_line(self, target, cwd):
         """Outro "mdview arquivo.md" com o app já aberto: abre aqui, numa aba nova."""
-        if target and target != "--restore":
+        if target and is_url(target):
+            self.open_url(target, where="tab")
+        elif target and target != "--restore":
             path = os.path.abspath(os.path.join(cwd, os.path.expanduser(target)))
             if os.path.isdir(path):
                 self.set_root(path)
@@ -572,6 +612,8 @@ class Viewer(Gtk.Window):
             return
         if doc.path:
             self.closed_tabs.append(doc.path)
+        if self.reader and self.reader[0] is doc:
+            self.stop_read_aloud()
         doc.cleanup()
         nb.remove_page(nb.page_num(doc))
         doc.destroy()
@@ -665,8 +707,12 @@ class Viewer(Gtk.Window):
         """Chamado pela aba quando abre/recarrega um arquivo."""
         if changed and doc.path and not self.restoring:
             self.add_recent(doc.path)
+        if changed and self.reader and self.reader[0] is doc:
+            self.stop_read_aloud()
         if doc is not self.active:
             return
+        if changed and self.graph_window and doc.path:
+            self.graph_window.follow(doc.path)
         if changed and doc.path and not self.restoring:
             if not doc.path.startswith(self.root.rstrip(os.sep) + os.sep):
                 self.set_root(project_root(doc.path))  # arquivo fora da pasta atual: muda a raiz
@@ -1129,12 +1175,43 @@ class Viewer(Gtk.Window):
         Palette(self, self.show_tag, items, "Filtrar por tag…")
 
     def show_tag(self, tag):
-        files = self.index.tags().get(tag, [])
-        items = [Item(os.path.basename(p), os.path.dirname(os.path.relpath(p, self.root)) or ".", p,
-                      os.path.relpath(p, self.root)) for p in files]
-        Palette(self, self.open_file, items, f"Notas com #{tag}…", empty_text=f"Nenhuma nota com #{tag} nesta pasta")
+        self.palette_filter(f"tag:{tag} " if " " not in tag else f'tag:"{tag}" ')
 
-    def git_history(self):
+    def palette_filter(self, initial=""):
+        """Filtra as notas pelo front matter: tag:ct status:aberto -status:fechado #ideia texto."""
+        index = self.index
+        index.meta()  # lê o front matter uma vez antes de abrir
+
+        def describe(data):
+            parts = []
+            tags = render.tags_from_front_matter(data)
+            if tags:
+                parts.append(" ".join("#" + t for t in tags))
+            for k, v in data.items():
+                if str(k).lower() in render.TAG_KEYS:
+                    continue
+                if isinstance(v, (list, tuple)):
+                    v = ", ".join(str(x) for x in v)
+                if isinstance(v, (dict,)) or v in (None, ""):
+                    continue
+                parts.append(f"{k}: {v}")
+            return "   ·   ".join(parts)[:200]
+
+        def query(text):
+            if not text.strip():
+                return []
+            items = []
+            for p, d in index.query(text):
+                sub = [x for x in (os.path.dirname(os.path.relpath(p, self.root)), describe(d) if d else "") if x]
+                items.append(Item(os.path.basename(p), "   —   ".join(sub), p))
+            return items
+
+        Palette(self, self.open_file, placeholder="tag:ct status:aberto  ·  -status:fechado  ·  #ideia  ·  nome",
+                query_fn=query, initial=initial, empty_text="Nenhuma nota",
+                hint="chave:valor no front matter · tag: ou #tag · - na frente exclui")
+
+    def git_versions(self, title, on_choose):
+        """Palette com os commits do arquivo ativo; on_choose(doc, path, full, date, subject, rel)."""
         doc = self.active
         path = doc.path if doc else None
         if not path:
@@ -1149,9 +1226,194 @@ class Viewer(Gtk.Window):
             return
         items = [Item(subject, f"{short}  ·  {date}  ·  {author}", (full, date, subject, rel), f"{subject} {short}")
                  for full, short, date, author, subject, rel in rows]
+        Palette(self, lambda pl: on_choose(doc, path, *pl), items, title, keep_order=True)
 
-        def chosen(payload):
-            full, date, subject, rel = payload
+    def git_compare(self):
+        def chosen(doc, path, full, date, subject, rel):
+            old = gitinfo.show(path, full, rel)
+            if old is None:
+                self.flash("Não consegui ler essa versão")
+                return
+            try:
+                new, _ = render.read_text(path)
+            except OSError as e:
+                self.flash(f"Não consegui ler o arquivo: {e}")
+                return
+            side = self.new_tab(self.other_notebook(doc))
+            side.open_diff(path, old, new, full, date, subject)
+
+        self.git_versions("Comparar a versão atual com…", chosen)
+
+    # ---------- grafo, links quebrados, destaques ----------
+    def show_graph(self):
+        if self.graph_window:
+            Gtk.Window.present(self.graph_window)
+            return
+        self.graph_window = GraphWindow(self)
+
+    def broken_links(self):
+        self.flash("Procurando links quebrados…")
+        index = self.index
+
+        def work():
+            found = index.broken_links()
+            GLib.idle_add(self.show_broken_links, found)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_broken_links(self, found):
+        if not found:
+            self.flash("Nenhum link quebrado nesta pasta 🎉")
+            return False
+        items = []
+        for p, n, line, target, kind in found:
+            title = (f"<b>{GLib.markup_escape_text(os.path.relpath(p, self.root))}</b>"
+                     f"<span alpha='60%'>:{n}</span>   →   <span foreground='#d1242f'>"
+                     f"{GLib.markup_escape_text(target)}</span>   <span alpha='60%'>({kind})</span>")
+            items.append(Item(title, GLib.markup_escape_text(line), (p, target), f"{p} {target} {kind}",
+                              markup=True))
+        nfiles = len({f[0] for f in found})
+        Palette(self, lambda pt: self.open_file(pt[0], find=pt[1]), items,
+                f"{len(found)} links quebrados em {nfiles} nota{'s' if nfiles > 1 else ''} — filtrar…",
+                keep_order=True)
+        return False
+
+    def palette_highlights(self):
+        found = highlights.all_items()
+        if not found:
+            self.flash("Nenhum destaque ainda: selecione um trecho numa nota e clique em Destacar")
+            return
+        items = [Item(h["text"].replace("\n", " ")[:160],
+                      f"{os.path.relpath(p, self.root) if p.startswith(self.root + os.sep) else pretty(p)}"
+                      f"  ·  {h.get('created', '')}", (p, h["id"]), f"{h['text']} {p}")
+                 for p, h in found]
+        Palette(self, lambda ph: self.open_file(ph[0], where="tab", anchor="hl-" + ph[1]), items,
+                "Meus destaques — filtrar…", keep_order=True)
+
+    # ---------- abrir de URL ----------
+    def ask_url(self):
+        dlg = Gtk.Dialog(title="Abrir Markdown de uma URL", transient_for=self, modal=True)
+        dlg.add_buttons("Cancelar", Gtk.ResponseType.CANCEL, "Abrir", Gtk.ResponseType.OK)
+        dlg.set_default_response(Gtk.ResponseType.OK)
+        box = dlg.get_content_area()
+        box.set_spacing(8)
+        box.set_margin_start(14)
+        box.set_margin_end(14)
+        box.set_margin_top(12)
+        box.set_margin_bottom(8)
+        hint = Gtk.Label(xalign=0, wrap=True, max_width_chars=60,
+                         label="Link de um .md no GitHub, de um repositório (abre o README) ou de qualquer .md na web.")
+        hint.get_style_context().add_class("dim-label")
+        entry = Gtk.Entry(activates_default=True, width_chars=60,
+                          placeholder_text="https://github.com/dono/repo/blob/main/docs/guia.md")
+        clip = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).wait_for_text() or ""
+        if is_url(clip.strip()):
+            entry.set_text(clip.strip())
+            entry.select_region(0, -1)
+        box.pack_start(hint, False, False, 0)
+        box.pack_start(entry, False, False, 0)
+        dlg.show_all()
+        url = entry.get_text().strip() if dlg.run() == Gtk.ResponseType.OK else ""
+        dlg.destroy()
+        if url:
+            self.open_url(url, where="tab")
+
+    def open_url(self, url, where="tab", source=None):
+        self.flash("Baixando…")
+
+        def work():
+            try:
+                raw, text, path = remote.fetch(url)
+                GLib.idle_add(self.show_remote, raw, text, path, where, source)
+            except (OSError, ValueError) as e:
+                msg = f"Não consegui abrir {url}: {e}"
+                GLib.idle_add(lambda: (self.toast(msg), False)[1])
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_remote(self, raw, text, path, where, source):
+        base = source if source in self.docs() else self.active
+        empty = base and not base.path and not base.snapshot
+        if where == "here" and base or empty:
+            doc = base
+        elif where == "side":
+            doc = self.new_tab(self.other_notebook(base))
+        else:
+            doc = self.new_tab(base.get_parent() if base else None)
+        doc.open_remote(raw, text, path)
+        self.focus_doc(doc)
+        return False
+
+    # ---------- ler em voz alta ----------
+    def toggle_read_aloud(self):
+        if self.reader:
+            self.stop_read_aloud()
+            self.flash("Leitura parada")
+            return
+        doc = self.active
+        if not doc or not (doc.path or doc.snapshot):
+            return
+        if not speech.available():
+            self.toast("Para ler em voz alta, instale o leitor de voz do Ubuntu:\n\nsudo apt install speech-dispatcher")
+            return
+
+        def got(web, result):
+            try:
+                texts = json.loads(web.evaluate_javascript_finish(result).to_string())
+            except Exception:  # noqa: BLE001
+                texts = []
+            if not texts:
+                self.flash("Nada para ler aqui")
+                return
+
+            def on_block(i):
+                GLib.idle_add(lambda: (doc.run_js(f"window.mdviewSpeakAt({i})"), False)[1])
+
+            def on_done():
+                GLib.idle_add(self.read_aloud_finished, reader)
+
+            reader = speech.Reader(texts, on_block, on_done, self.cfg["speech_language"], self.cfg["speech_rate"])
+            self.reader = (doc, reader)
+            reader.start()
+            self.flash("Lendo em voz alta — Ctrl+Shift+R para parar", doc)
+
+        doc.web.evaluate_javascript("window.mdviewSpeechBlocks()", -1, None, None, None, got)
+
+    def stop_read_aloud(self):
+        if not self.reader:
+            return
+        doc, reader = self.reader
+        self.reader = None
+        reader.stop()
+        if doc in self.docs():
+            doc.run_js("window.mdviewSpeakAt && window.mdviewSpeakAt(null)")
+
+    def read_aloud_finished(self, reader):
+        if self.reader and self.reader[1] is reader:
+            doc = self.reader[0]
+            self.reader = None
+            if doc in self.docs():
+                doc.run_js("window.mdviewSpeakAt && window.mdviewSpeakAt(null)")
+        return False
+
+    # ---------- novidades ----------
+    def show_changelog(self, since=None):
+        ChangelogWindow(self, since)
+
+    def changelog_if_new(self):
+        """Depois de uma atualização, abre as Novidades uma vez com o que entrou desde a última versão vista."""
+        h, _d = updater.version()
+        if not h:
+            return
+        seen = self.cfg.get("seen_version") or updater.previous_version()
+        if seen != h:
+            self.cfg["seen_version"] = h
+            config.save(self.cfg)
+            if seen and updater.is_managed():
+                self.show_changelog(since=seen)
+
+    def git_history(self):
+        def chosen(doc, path, full, date, subject, rel):
             text = gitinfo.show(path, full, rel)
             if text is None:
                 self.flash("Não consegui ler essa versão")
@@ -1159,7 +1421,7 @@ class Viewer(Gtk.Window):
             side = self.new_tab(self.other_notebook(doc))
             side.open_snapshot(path, text, full, date, subject)
 
-        Palette(self, chosen, items, "Histórico: escolha uma versão para abrir ao lado…", keep_order=True)
+        self.git_versions("Histórico: escolha uma versão para abrir ao lado…", chosen)
 
     def refresh_links(self):
         """Atualiza a aba Links (backlinks) em segundo plano, só quando ela está visível."""
@@ -1407,6 +1669,7 @@ class Viewer(Gtk.Window):
         config.save(cfg)
 
     def on_close(self, *_):
+        self.stop_read_aloud()
         self.save_state()
         for d in self.docs():
             d.cleanup()

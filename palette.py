@@ -43,7 +43,8 @@ class Palette(Gtk.Window):
     """items: lista de Item (busca fuzzy) | content_files: lista de arquivos (busca de texto, em thread)."""
 
     def __init__(self, parent, on_choose, items=None, placeholder="Buscar…", content_files=None,
-                 root=None, keep_order=False, empty_text="Nada encontrado"):
+                 root=None, keep_order=False, empty_text="Nada encontrado", query_fn=None, initial="",
+                 hint=""):
         super().__init__(transient_for=parent, modal=True, destroy_with_parent=True,
                          type_hint=Gdk.WindowTypeHint.DIALOG, decorated=False)
         self.on_choose = on_choose
@@ -52,6 +53,8 @@ class Palette(Gtk.Window):
         self.root = root
         self.keep_order = keep_order
         self.empty_text = empty_text
+        self.query_fn = query_fn    # texto → lista de Item (filtro próprio, sem busca fuzzy)
+        self.hint = hint
         self.generation = 0
         self.debounce = None
 
@@ -82,9 +85,13 @@ class Palette(Gtk.Window):
         self.connect("key-press-event", self.on_key)
         self.connect("destroy", self.on_destroy)
 
+        if initial:
+            self.entry.set_text(initial)
         self.on_changed(self.entry)
         self.show_all()
         self.entry.grab_focus()
+        if initial:
+            self.entry.set_position(-1)
 
     # ---------- resultados ----------
     def clear(self):
@@ -112,12 +119,24 @@ class Palette(Gtk.Window):
         row.show_all()
 
     def on_changed(self, entry):
-        if self.content_files is None:
+        if self.query_fn is not None:
+            self.show_query(entry.get_text())
+        elif self.content_files is None:
             self.filter_items(entry.get_text())
         else:
             if self.debounce:
                 GLib.source_remove(self.debounce)
             self.debounce = GLib.timeout_add(250, self.start_content_search)
+
+    def show_query(self, text):
+        self.clear()
+        items = self.query_fn(text)
+        for it in items[:MAX_SHOWN]:
+            self.add_row(it)
+        n = len(items)
+        msg = f"{n} nota{'s' if n != 1 else ''}" if n else self.empty_text
+        self.status.set_text(f"{msg}    ·    {self.hint}" if self.hint else msg)
+        self.select_first()
 
     def filter_items(self, query):
         self.clear()

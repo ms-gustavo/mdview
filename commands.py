@@ -10,11 +10,16 @@ COMMANDS = [
     ("Geral", "focus", "Modo foco (tela cheia, sem barras)", ["F11"]),
     ("Geral", "quit", "Fechar o app", ["<Ctrl>q"]),
     ("Geral", "check-updates", "Verificar atualizações", []),
+    ("Geral", "changelog", "Novidades do mdview", []),
     ("Geral", "about", "Sobre o mdview", []),
 
     ("Arquivos", "quick-open", "Buscar arquivo pelo nome", ["<Ctrl>p"]),
     ("Arquivos", "search-all", "Buscar texto em todos os .md", ["<Ctrl><Shift>f"]),
-    ("Arquivos", "tags", "Filtrar notas por tag", []),
+    ("Arquivos", "filter", "Filtrar notas por tag e front matter", ["<Ctrl><Shift>l"]),
+    ("Arquivos", "tags", "Listar tags", []),
+    ("Arquivos", "graph", "Grafo das notas", ["<Ctrl><Shift>g"]),
+    ("Arquivos", "broken-links", "Relatório de links quebrados", []),
+    ("Arquivos", "open-url", "Abrir Markdown de uma URL (GitHub)…", ["<Ctrl>l"]),
     ("Arquivos", "open-file", "Abrir arquivo…", ["<Ctrl>o"]),
     ("Arquivos", "open-folder", "Abrir pasta…", ["<Ctrl><Shift>o"]),
     ("Arquivos", "go-up", "Subir uma pasta", ["<Alt>Up"]),
@@ -29,6 +34,8 @@ COMMANDS = [
     ("Documento", "pdf", "Exportar PDF…", ["<Ctrl><Shift>e"]),
     ("Documento", "html", "Exportar HTML…", []),
     ("Documento", "present", "Apresentar como slides (divididos por ---)", ["<Ctrl><Shift>a"]),
+    ("Documento", "read-aloud", "Ler em voz alta (de novo para parar)", ["<Ctrl><Shift>r"]),
+    ("Documento", "highlights", "Meus destaques (todas as notas)", ["<Ctrl><Shift>m"]),
 
     ("Abas", "new-tab", "Nova aba", ["<Ctrl>t"]),
     ("Abas", "close-tab", "Fechar aba", ["<Ctrl>w"]),
@@ -40,6 +47,7 @@ COMMANDS = [
 
     ("Git", "git-marks", "Destacar mudanças não commitadas", []),
     ("Git", "git-history", "Histórico do arquivo (abrir versão antiga ao lado)", ["<Ctrl><Shift>h"]),
+    ("Git", "git-compare", "Comparar com uma versão (mudanças marcadas no texto)", ["<Ctrl><Shift>d"]),
 
     ("Visual", "sidebar", "Mostrar/ocultar barra lateral", ["<Ctrl>b"]),
     ("Visual", "tab-files", "Barra lateral: Arquivos", ["<Ctrl>1"]),
@@ -65,6 +73,9 @@ MOUSE_HINTS = [
     "Arrastar uma aba: reordenar ou mudar de lado",
     "Botões laterais do mouse: voltar / avançar",
     "Clique numa imagem: ampliar",
+    "Selecionar texto: botão Destacar (clique no destaque para remover)",
+    "Clique no título de uma tabela: ordenar",
+    "Clique numa tarefa [ ]: marca e salva no arquivo",
 ]
 
 _MASK = Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK | Gdk.ModifierType.MOD1_MASK

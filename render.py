@@ -156,7 +156,7 @@ def _build():
     md = MarkdownIt("gfm-like", {"highlight": _highlight, "html": True})
     md.use(front_matter_plugin)
     md.use(footnote_plugin)
-    md.use(tasklists_plugin, enabled=False)
+    md.use(tasklists_plugin, enabled=True)  # clicáveis: o viewer.js salva no arquivo
     md.use(dollarmath_plugin, allow_space=False, allow_digits=False, double_inline=True)  # "R$50 e R$60" não vira fórmula
     md.use(anchors_plugin, min_level=1, max_level=6)
     md.use(deflist_plugin)
@@ -289,6 +289,19 @@ def render_slides(text, path=None, resolve=None):
 def wikilink_targets(text):
     """Nomes de notas citados como [[nome]] num texto."""
     return [split_wikilink(m.group(1))[0] for m in _WIKI_RE.finditer(text)]
+
+
+_REL_ATTR_RE = re.compile(r'(<(?:a|img|source|video|audio)\b[^>]*?\s(?:href|src))="([^"]*)"', re.I)
+
+
+def absolutize(body, base_url):
+    """Links e imagens relativos viram absolutos (para documentos abertos de uma URL)."""
+    def repl(m):
+        url = html.unescape(m.group(2))
+        if not url or url.startswith("#") or re.match(r"^[a-z][a-z0-9+.-]*:", url, re.I):
+            return m.group(0)
+        return f'{m.group(1)}="{html.escape(urllib.parse.urljoin(base_url, url))}"'
+    return _REL_ATTR_RE.sub(repl, body)
 
 
 def pygments_css():

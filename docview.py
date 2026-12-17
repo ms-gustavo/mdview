@@ -10,9 +10,12 @@ import urllib.parse
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango, WebKit2
 
 import gitinfo
+import highlights
+import remote
 import render
 
 MD_EXT = (".md", ".markdown", ".mdown", ".mkd")
+_TASK_RE = re.compile(r"^(\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\])")
 ASSETS = render.ASSETS
 TEXT_WIDTHS = {"narrow": "720px", "normal": "880px", "wide": "1120px", "full": "none"}
 
@@ -38,7 +41,8 @@ KATEX_JS = file_uri(os.path.join(ASSETS, "vendor/katex/katex.min.js"))
 MERMAID_JS = file_uri(os.path.join(ASSETS, "vendor/mermaid/mermaid.min.js"))
 
 
-def build_page(body, theme="auto", state=None, math=False, mermaid=False, html_class="", width="normal"):
+def build_page(body, theme="auto", state=None, math=False, mermaid=False, html_class="", width="normal",
+               extra_script=""):
     attrs = f' data-theme="{theme}"' if theme in ("light", "dark") else ""
     if html_class:
         attrs += f' class="{html_class}"'
@@ -56,7 +60,9 @@ def build_page(body, theme="auto", state=None, math=False, mermaid=False, html_c
     return (
         f"<!doctype html><html{attrs}><head><meta charset='utf-8'>{''.join(head)}</head>"
         f"<body>{body}<script nonce=\"{nonce}\">window.__mdview={st};</script>"
-        f"<script nonce=\"{nonce}\">{SCRIPT}</script></body></html>"
+        f"<script nonce=\"{nonce}\">{SCRIPT}</script>"
+        + (f"<script nonce=\"{nonce}\">{extra_script}</script>" if extra_script else "")
+        + "</body></html>"
     )
 
 
@@ -92,17 +98,19 @@ class PageGuard:
 
     def __init__(self, web):
         self.web = web
-        self.base = self.expected = None
+        self.base = None
+        self.pending = []  # cargas pedidas pelo app e ainda não liberadas (duas seguidas não se atropelam)
 
     def load(self, page, base):
-        self.base = self.expected = base
+        self.base = base
+        self.pending = (self.pending + [base])[-2:]
         self.web.load_html(page, base)
 
     def allow(self, action):
         """Navegação que não é clique em link: só a carga que o próprio app pediu."""
         uri = action.get_request().get_uri()
-        if self.expected is not None and uri == self.expected:
-            self.expected = None
+        if uri in self.pending:
+            self.pending.remove(uri)
             return True
         return False
 
@@ -251,8 +259,10 @@ class DocView(Gtk.Box):
     # =====================================================================
     # conteúdo
     # =====================================================================
-    def page(self, doc, scroll=0, anchor=None, git=None):
-        state = {"scroll": scroll, "anchor": anchor, "git": git or []}
+    def page(self, doc, scroll=0, anchor=None, git=None, marks=None):
+        state = {"scroll": scroll, "anchor": anchor, "git": git or [], "readonly": not self.path}
+        if marks is not None:
+            state["highlights"] = marks
         cfg = self.app.cfg
         return build_page(doc["body"], cfg["theme"], state, doc["math"], doc["mermaid"], width=cfg["text_width"])
 
@@ -288,7 +298,8 @@ class DocView(Gtk.Box):
         git = gitinfo.changes(path) if self.app.cfg["git_marks"] else None
         self.info = {"words": doc["words"], "minutes": doc["minutes"], "git": git}
         self.tab_label.set_text(os.path.basename(path), pretty(path))
-        self.guard.load(self.page(doc, scroll, anchor, git), file_uri(os.path.dirname(path)) + "/")
+        marks = highlights.for_file(path)
+        self.guard.load(self.page(doc, scroll, anchor, git, marks), file_uri(os.path.dirname(path)) + "/")
         if changed:
             if push:
                 self.push_history(path)
@@ -298,26 +309,56 @@ class DocView(Gtk.Box):
 
     def open_snapshot(self, path, text, commit, date, subject, scroll=0):
         """Mostra uma versão antiga do arquivo (somente leitura, sem monitor)."""
-        doc = render.render_text(text, path, self.app.resolve_wikilink)
+        name = os.path.basename(path)
+        self.show_virtual({
+            "kind": "git", "path": path, "text": text, "commit": commit,
+            "label": f"{name} @ {commit[:7]}", "tooltip": f"{pretty(path)}\n{commit[:7]} · {date} · {subject}",
+            "status": f"Versão de {date} ({commit[:7]}): {subject}  ·  somente leitura",
+        }, scroll)
+
+    def open_diff(self, path, old_text, new_text, commit, date, subject, scroll=0):
+        """O arquivo atual com o que mudou desde uma versão do git marcado no texto."""
+        import mddiff
+        text, st = mddiff.diff_markdown(old_text, new_text)
+        name = os.path.basename(path)
+        resumo = ", ".join(f"{n} {label}" for n, label in ((st["add"], "adicionado(s)"), (st["mod"], "alterado(s)"),
+                                                          (st["del"], "removido(s)")) if n) or "nenhuma mudança"
+        self.show_virtual({
+            "kind": "diff", "path": path, "text": text, "commit": commit,
+            "label": f"{name} Δ {commit[:7]}", "tooltip": f"{pretty(path)}\nMudanças desde {commit[:7]} · {date} · {subject}",
+            "status": f"Mudanças desde {commit[:7]} ({date}): {resumo}  ·  verde entrou, vermelho saiu",
+        }, scroll)
+
+    def open_remote(self, url, text, cache_path, scroll=0):
+        """Markdown baixado de uma URL (somente leitura)."""
+        self.show_virtual({
+            "kind": "remote", "path": cache_path, "text": text, "url": url, "commit": "",
+            "label": os.path.basename(cache_path), "tooltip": remote.web_url(url),
+            "status": f"{remote.web_url(url)}  ·  somente leitura",
+        }, scroll)
+
+    def show_virtual(self, snap, scroll=0):
+        is_remote = snap["kind"] == "remote"
+        doc = render.render_text(snap["text"], None if is_remote else snap["path"],
+                                 None if is_remote else self.app.resolve_wikilink)
+        if is_remote:
+            doc["body"] = render.absolutize(doc["body"], snap["url"])
         self.path = None
-        self.snapshot = {"path": path, "text": text, "commit": commit, "date": date, "subject": subject}
+        self.snapshot = snap
         self.headings = doc["headings"]
         self.info = {"words": doc["words"], "minutes": doc["minutes"], "git": None}
         if self.monitor:
             self.monitor.cancel()
             self.monitor = None
-        name = os.path.basename(path)
-        self.tab_label.set_text(f"{name} @ {commit[:7]}", f"{pretty(path)}\n{commit[:7]} · {date} · {subject}",
-                                snapshot=True)
-        self.guard.load(self.page(doc, scroll), file_uri(os.path.dirname(path)) + "/")
+        self.tab_label.set_text(snap["label"], snap["tooltip"], snapshot=True)
+        self.guard.load(self.page(doc, scroll), file_uri(os.path.dirname(snap["path"])) + "/")
         self.update_status()
         self.app.doc_changed(self, True)
 
     def update_status(self):
         parts = []
         if self.snapshot:
-            s = self.snapshot
-            parts.append(f"Versão de {s['date']} ({s['commit'][:7]}): {s['subject']}  ·  somente leitura")
+            parts.append(self.snapshot["status"])
         if self.info.get("words"):
             parts.append(f"{self.info['words']:,} palavras".replace(",", ".") + f"  ·  ~{self.info['minutes']} min de leitura")
         git = self.info.get("git")
@@ -351,7 +392,7 @@ class DocView(Gtk.Box):
             except Exception:  # noqa: BLE001
                 y = 0
             if snap and self.snapshot is snap:
-                self.open_snapshot(snap["path"], snap["text"], snap["commit"], snap["date"], snap["subject"], y)
+                self.show_virtual(snap, y)
             elif path and self.path == path:
                 self.open(path, push=False, scroll=y)
 
@@ -380,10 +421,39 @@ class DocView(Gtk.Box):
         kind = msg.get("type")
         if kind == "copy":
             Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(msg.get("text", ""), -1)
+            if msg.get("flash"):
+                self.app.flash(str(msg["flash"]), self)
+        elif kind == "task":
+            self.toggle_task(msg.get("line"), bool(msg.get("checked")))
+        elif kind == "hl-add" and self.path:
+            highlights.add(self.path, msg.get("id", ""), msg.get("text", ""), msg.get("prefix", ""),
+                           msg.get("suffix", ""))
+            self.app.flash("Trecho destacado (fica só no mdview, o arquivo não muda)", self)
+        elif kind == "hl-remove" and self.path:
+            highlights.remove(self.path, msg.get("id", ""))
         elif kind == "spy" and self.app.active is self:
             self.app.outline_spy(msg.get("id"))
         elif kind == "scroll":
             self.app.sync_scroll(self, msg.get("ratio", 0))
+
+    def toggle_task(self, line, checked):
+        """Marca/desmarca a tarefa "- [ ]" da linha `line` (0-based) direto no arquivo."""
+        if not self.path or not isinstance(line, int):
+            return
+        try:
+            if os.path.getsize(self.path) > render.MAX_BYTES:
+                raise ValueError("arquivo grande demais")
+            with open(self.path, encoding="utf-8", newline="") as f:
+                lines = f.read().splitlines(keepends=True)
+            m = _TASK_RE.match(lines[line]) if 0 <= line < len(lines) else None
+            if not m:
+                raise ValueError("não achei a tarefa nessa linha (o arquivo mudou?)")
+            lines[line] = m.group(1) + ("x" if checked else " ") + m.group(3) + lines[line][m.end():]
+            with open(self.path, "w", encoding="utf-8", newline="") as f:
+                f.write("".join(lines))
+        except (OSError, ValueError, UnicodeDecodeError) as e:
+            self.app.flash(f"Não consegui salvar a tarefa: {e}", self)
+            self.reload_keep_scroll()
 
     def set_zoom(self, level):
         self.web.set_zoom_level(level)
@@ -403,7 +473,8 @@ class DocView(Gtk.Box):
     def export_html(self, out, done):
         js = """(() => {
           const root = document.documentElement.cloneNode(true);
-          root.querySelectorAll('script, .copy, .lightbox').forEach(e => e.remove());
+          root.querySelectorAll('script, .copy, .lightbox, .table-tools, .hl-pop').forEach(e => e.remove());
+          root.querySelectorAll('.speaking').forEach(e => e.classList.remove('speaking'));
           root.querySelectorAll('[data-line]').forEach(e => e.removeAttribute('data-line'));
           root.querySelectorAll('.git-add, .git-mod, .git-del').forEach(e => e.classList.remove('git-add', 'git-mod', 'git-del'));
           return '<!doctype html>\\n' + root.outerHTML;
@@ -513,6 +584,10 @@ class DocView(Gtk.Box):
 
         if uri.startswith("mdview://tag/"):
             self.app.show_tag(urllib.parse.unquote(uri[len("mdview://tag/"):]))
+            return True
+        if (self.snapshot and self.snapshot["kind"] == "remote" and uri.startswith(("http://", "https://"))
+                and remote.looks_like_markdown_url(uri.partition("#")[0])):
+            self.app.open_url(uri.partition("#")[0], where=where, source=self)
             return True
 
         target, _, anchor = uri.partition("#")

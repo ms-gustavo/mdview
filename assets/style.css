@@ -130,6 +130,58 @@ html.present .slide-counter {
   position: fixed; right: 2vw; bottom: 2vh; font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums;
 }
 
+/* ---- checklists clicáveis ---- */
+.task-list-item-checkbox:not(:disabled) { cursor: pointer; }
+
+/* ---- tabelas interativas ---- */
+.table-wrap { margin: 1em 0; }
+.table-wrap > table { margin: 0; }
+.table-tools {
+  display: flex; gap: 6px; align-items: center; margin-bottom: 6px; font: 12px sans-serif; color: var(--muted);
+  opacity: 0; transition: opacity .15s; user-select: none; -webkit-user-select: none;
+}
+.table-wrap:hover .table-tools, .table-tools:focus-within { opacity: 1; }
+.table-tools input, .table-tools button {
+  font: 12px sans-serif; padding: 3px 8px; color: var(--fg); background: var(--btn-bg);
+  border: 1px solid var(--border); border-radius: 6px;
+}
+.table-tools button { cursor: pointer; color: var(--muted); }
+th.sortable { cursor: pointer; user-select: none; -webkit-user-select: none; white-space: nowrap; }
+th.sortable::after { content: " ⇅"; opacity: .3; font-size: .8em; }
+th.sortable[data-sort=asc]::after { content: " ▲"; opacity: .8; }
+th.sortable[data-sort=desc]::after { content: " ▼"; opacity: .8; }
+
+/* ---- destaques pessoais ---- */
+mark.user-hl { background: #ffe066; color: #1f2328; border-radius: 2px; cursor: pointer; padding: 0 1px; }
+.hl-pop {
+  position: absolute; z-index: 900; transform: translateX(-50%);
+  font: 13px sans-serif; padding: 5px 12px; cursor: pointer; border-radius: 6px;
+  color: var(--bg); background: var(--fg); border: 0; box-shadow: 0 3px 12px rgba(0,0,0,.25);
+}
+
+/* ---- ler em voz alta ---- */
+.speaking { background: var(--mark); outline: 6px solid var(--mark); border-radius: 2px; }
+
+/* ---- diff entre versões ---- */
+ins { background: rgba(46, 160, 67, .22); text-decoration: none; border-radius: 3px; padding: 0 1px; }
+del { background: rgba(248, 81, 73, .2); color: var(--muted); border-radius: 3px; padding: 0 1px; }
+.diff-add, .diff-del, .diff-mod { position: relative; }
+.diff-add::before, .diff-del::before, .diff-mod::before {
+  content: ""; position: absolute; left: -20px; top: 2px; bottom: 2px; width: 4px; border-radius: 2px;
+}
+.diff-add::before { background: var(--tip); }
+.diff-del::before { background: var(--caution); }
+.diff-mod::before { background: var(--note); }
+.diff-add { background: rgba(46, 160, 67, .08); }
+.diff-del { background: rgba(248, 81, 73, .07); color: var(--muted); text-decoration: line-through; }
+.diff-del pre, .diff-del table { text-decoration: line-through; }
+
+/* ---- novidades ---- */
+.badge-new {
+  display: inline-block; font-size: .65em; vertical-align: middle; padding: .1em .6em; margin-left: .4em;
+  border-radius: 1em; color: #fff; background: var(--tip); font-weight: 600; letter-spacing: .02em;
+}
+
 @media print {
   :root, :root[data-theme=dark] {
     color-scheme: light;
@@ -137,8 +189,14 @@ html.present .slide-counter {
     --code-bg: #f6f8fa; --inline-code: rgba(175, 184, 193, .25); --link: #0969da;
   }
   body { max-width: none; padding: 0; }
-  pre .copy { display: none; }
+  pre .copy, .table-tools, .hl-pop { display: none; }
   .git-add::before, .git-mod::before, .git-del::after { display: none; }
   pre, blockquote, table, img { break-inside: avoid; }
   h1, h2, h3 { break-after: avoid; }
 }
+
+/* ---- grafo das notas ---- */
+html.graph, html.graph body { height: 100%; overflow: hidden; }
+html.graph body { max-width: none; margin: 0; padding: 0; }
+#graph { display: block; cursor: grab; }
+#hud { position: fixed; left: 12px; bottom: 10px; font: 12px sans-serif; color: var(--muted); pointer-events: none; }

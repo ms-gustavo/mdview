@@ -9,3 +9,4 @@ python3-linkify-it
 python3-pygments
 python3-yaml
 git
+speech-dispatcher

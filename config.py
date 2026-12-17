@@ -23,6 +23,9 @@ DEFAULTS = {
     "sync_scroll": False,     # rolagem sincronizada entre os lados
     "git_marks": True,        # destacar mudanças não commitadas
     "auto_update": True,      # buscar e aplicar atualizações da main
+    "seen_version": None,     # último commit cujas novidades foram mostradas
+    "speech_language": "pt-BR",
+    "speech_rate": 0,         # -100 a 100
 }
 
 

@@ -1,6 +1,7 @@
 """Índice das notas de uma pasta: resolve [[wikilinks]], acha backlinks e lista tags."""
 import os
 import re
+import shlex
 import time
 import urllib.parse
 
@@ -10,6 +11,9 @@ MAX_FILES = 20000
 MAX_WALK_SECONDS = 2.0
 MAX_FILE_BYTES = 2 * 1024 * 1024
 _MD_LINK_RE = re.compile(r"\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
+_FENCE_RE = re.compile(r"^\s*(```|~~~)")
+_INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
+_SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]*:", re.I)
 
 
 def list_markdown(root, ignored, exts):
@@ -118,10 +122,10 @@ class NoteIndex:
                     results.append((p, n, line.strip()))
         return results
 
-    # ---------- tags ----------
-    def tags(self):
-        """{tag: [arquivos]} a partir do front matter. Relê só as notas que mudaram desde a última vez."""
-        tags, cache = {}, {}
+    # ---------- front matter e tags ----------
+    def meta(self):
+        """{arquivo: dict do front matter}. Relê só as notas que mudaram desde a última vez."""
+        out, cache = {}, {}
         for p in list(self.files):
             try:
                 st = os.stat(p)
@@ -129,25 +133,142 @@ class NoteIndex:
                 continue
             hit = self._tag_cache.get(p)
             if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
-                found = hit[2]
+                data = hit[2]
             else:
-                found = self._read_tags(p)
-            cache[p] = (st.st_mtime_ns, st.st_size, found)
-            for t in found:
-                tags.setdefault(t, []).append(p)
+                data = self._read_front_matter(p)
+            cache[p] = (st.st_mtime_ns, st.st_size, data)
+            out[p] = data
         self._tag_cache = cache
+        return out
+
+    def tags(self):
+        """{tag: [arquivos]} a partir do front matter."""
+        tags = {}
+        for p, data in self.meta().items():
+            for t in render.tags_from_front_matter(data):
+                tags.setdefault(t, []).append(p)
         return tags
 
     @staticmethod
-    def _read_tags(path):
+    def _read_front_matter(path):
         try:
             with open(path, encoding="utf-8", errors="replace") as f:
                 head = f.read(8192)
         except OSError:
-            return []
+            return {}
         if not head.startswith("---"):
-            return []
+            return {}
         end = head.find("\n---", 3)
         if end < 0:
+            return {}
+        return render.parse_front_matter(head[3:end]) or {}
+
+    def query(self, text):
+        """Filtra notas: 'tag:ct status:aberto -status:fechado #ideia texto'.
+
+        chave:valor compara com o front matter (contém, sem diferenciar maiúsculas), tag: e #tag olham as tags,
+        '-' na frente nega e o resto procura no nome do arquivo. Retorna [(arquivo, front matter)].
+        """
+        try:
+            words = shlex.split(text)
+        except ValueError:
+            words = text.split()
+        conds, free = [], []
+        for w in words:
+            neg = w.startswith("-") and len(w) > 1
+            body = w[1:] if neg else w
+            if body.startswith("#") and len(body) > 1:
+                conds.append((neg, "tag", body[1:].lower()))
+            elif ":" in body and not body.startswith(":"):
+                k, _, v = body.partition(":")
+                conds.append((neg, k.lower(), v.lower()))
+            else:
+                free.append(w.lower())
+        out = []
+        for p, data in self.meta().items():
+            lowered = {str(k).lower(): v for k, v in (data or {}).items()}
+            ok = all(f in os.path.relpath(p, self.root).lower() for f in free)
+            for neg, key, val in conds:
+                if not ok:
+                    break
+                ok = _matches(lowered, data, key, val) != neg
+            if ok:
+                out.append((p, data or {}))
+        out.sort(key=lambda x: os.path.relpath(x[0], self.root).lower())
+        return out
+
+    # ---------- links quebrados e grafo ----------
+    def _scan(self, path):
+        """[(nº da linha, linha, alvo, caminho resolvido ou None, tipo)] dos links de uma nota, fora de código."""
+        try:
+            if os.path.getsize(path) > MAX_FILE_BYTES:
+                return []
+            with open(path, encoding="utf-8", errors="replace") as f:
+                lines = f.read().splitlines()
+        except OSError:
             return []
-        return list(render.tags_from_front_matter(render.parse_front_matter(head[3:end])))
+        out, fence = [], None
+        for n, line in enumerate(lines, 1):
+            m = _FENCE_RE.match(line)
+            if m:
+                fence = None if fence == m.group(1) else (fence or m.group(1))
+                continue
+            if fence:
+                continue
+            clean = _INLINE_CODE_RE.sub("", line)
+            if "[" not in clean:
+                continue
+            for name in render.wikilink_targets(clean):
+                if name:
+                    out.append((n, line.strip(), name, self.resolve(name, path), "nota"))
+            for m in _MD_LINK_RE.finditer(clean):
+                href = m.group(1)
+                if href.startswith("#") or (_SCHEME_RE.match(href) and not href.startswith("file://")):
+                    continue
+                rel = urllib.parse.unquote(href.split("#")[0].split("?")[0].replace("file://", ""))
+                if not rel:
+                    continue
+                target = rel if os.path.isabs(rel) else os.path.normpath(os.path.join(os.path.dirname(path), rel))
+                opening = clean.rfind("[", 0, m.start())
+                is_img = opening > 0 and clean[opening - 1] == "!"
+                out.append((n, line.strip(), href, target if os.path.exists(target) else None,
+                            "imagem" if is_img else "arquivo"))
+        return out
+
+    def broken_links(self, cancelled=lambda: False):
+        """[(arquivo, nº da linha, linha, alvo, tipo)] dos links que não levam a lugar nenhum."""
+        out = []
+        for p in list(self.files):
+            if cancelled():
+                return None
+            for n, line, target, resolved, kind in self._scan(p):
+                if resolved is None:
+                    out.append((p, n, line, target, kind))
+        return out
+
+    def graph(self, cancelled=lambda: False):
+        """(arquivos, [(origem, destino)]) com as ligações entre as notas da pasta."""
+        files = list(self.files)
+        known = set(files)
+        edges = set()
+        for p in files:
+            if cancelled():
+                return None
+            for _n, _line, _t, resolved, _k in self._scan(p):
+                if resolved and resolved != p and resolved in known:
+                    edges.add(tuple(sorted((p, resolved))))  # sem direção: A→B e B→A viram uma ligação só
+        return files, sorted(edges)
+
+
+def _matches(lowered, data, key, val):
+    """Uma condição chave:valor do filtro."""
+    if key in ("tag", "tags"):
+        tags = [t.lower() for t in render.tags_from_front_matter(data)]
+        return any(val in t for t in tags) if val else bool(tags)
+    if key not in lowered:
+        return False
+    v = lowered[key]
+    if not val:
+        return v not in (None, "", [], {})  # "status:" = tem o campo preenchido
+    items = v if isinstance(v, (list, tuple)) else [v]
+    return any(val in str(x).lower() for x in items)

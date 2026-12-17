@@ -6,6 +6,7 @@ Uso pela linha de comando:
     updater.py --update      busca a main e atualiza agora (mesma lógica do app)
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -51,6 +52,43 @@ def version():
         return None, None
     h, _, d = out.partition("\x1f")
     return h, d
+
+
+_TRAILER_RE = re.compile(r"^[A-Za-z][\w-]*: .+$")
+
+
+def changelog(limit=80, since=None):
+    """Commits da main, do mais novo pro mais antigo: [{"hash", "date", "subject", "body", "new"}].
+
+    new = o commit entrou depois da versão `since` (a última que o usuário viu).
+    """
+    out, _ = _git("log", f"-n{limit}", "--date=format:%d/%m/%Y", "--format=%x1e%h%x1f%ad%x1f%s%x1f%b")
+    if not out:
+        return []
+    fresh = set()
+    if since:
+        ids, err = _git("rev-list", "--abbrev-commit", f"{since}..HEAD")
+        if not err and ids:
+            fresh = {i[:7] for i in ids.split()}
+    rows = []
+    for block in out.split("\x1e"):
+        parts = block.strip("\n").split("\x1f")
+        if len(parts) != 4:
+            continue
+        h, date, subject, body = parts
+        # tira as linhas finais de metadados (Co-Authored-By:, Claude-Session: …)
+        lines = body.strip().splitlines()
+        while lines and (_TRAILER_RE.match(lines[-1].strip()) or not lines[-1].strip()):
+            lines.pop()
+        rows.append({"hash": h, "date": date, "subject": subject, "body": "\n".join(lines).strip(),
+                     "new": h[:7] in fresh})
+    return rows
+
+
+def previous_version():
+    """Commit anterior ao da última atualização (pelo reflog), ou None numa instalação nova."""
+    out, err = _git("rev-parse", "--short", "HEAD@{1}")
+    return None if err else out
 
 
 def missing_packages():

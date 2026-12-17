@@ -29,6 +29,8 @@ com o que mudou e o botão **Reiniciar agora**, que reabre o app com as mesmas a
 - Menu → **Verificar atualizações** força a busca; **Atualizar automaticamente** liga/desliga
 - Se a versão nova precisar de um pacote do apt que você não tem, a barra mostra o `sudo apt install` certo
 - Pela linha de comando: `~/.local/share/mdview/updater.py --update`
+- Depois de atualizar, a janela **Novidades** abre sozinha uma vez com o que mudou (os commits novos marcados).
+  Ela também fica em Menu → Novidades
 - Para desenvolver: `bash install.sh --dev` faz o comando `mdview` usar a pasta do seu clone, sem atualização automática
 
 ## Uso
@@ -37,6 +39,7 @@ com o que mudou e o botão **Reiniciar agora**, que reabre o app com as mesmas a
 mdview notas.md   # abre o arquivo (a árvore começa na raiz do repo git, se houver)
 mdview ~/notas    # abre a pasta
 mdview            # pasta atual, ou a última sessão se rodar da home / pelo menu
+mdview https://github.com/dono/repo   # abre o README (ou qualquer .md de uma URL)
 ```
 
 Com o mdview já aberto, `mdview outro.md` abre o arquivo numa aba nova da janela que existe (uma instância só,
@@ -57,6 +60,18 @@ para as duas não sobrescreverem a configuração uma da outra).
   ou `.desktop` não roda: abre a pasta onde ele está
 - Barra de status com palavras, tempo de leitura e situação no git
 - Largura do texto, tema e **modo foco** (F11: tela cheia, sem barras) no menu **Visual**
+- **Checklists clicáveis:** marcar um `- [ ]` salva o `[x]` direto no arquivo
+- **Tabelas interativas:** clique no título de uma coluna para ordenar (números e datas na ordem certa);
+  passando o mouse aparecem **Filtrar linhas** e **Copiar CSV** (só as linhas visíveis)
+- **Destaques pessoais:** selecione um trecho e clique em **Destacar**. Ele fica guardado no mdview
+  (`~/.local/share/mdview/highlights.json`), o `.md` não muda. Clique no destaque para remover;
+  `Ctrl+Shift+M` lista os destaques de todas as notas
+- **Ler em voz alta** (`Ctrl+Shift+R`, de novo para parar): lê a partir da seleção ou do que está na tela,
+  marcando o parágrafo atual. Usa a voz do Ubuntu (`speech-dispatcher`); idioma e velocidade em
+  `speech_language` e `speech_rate` no `config.json`
+- **Abrir de uma URL** (`Ctrl+L`): link de um `.md` no GitHub, de um repositório (abre o README) ou de qualquer
+  `.md` na web. Imagens e links relativos funcionam, e links para outros `.md` abrem no próprio mdview.
+  Repositório privado não funciona por aqui
 
 ## Notas ligadas (estilo Obsidian)
 
@@ -64,6 +79,11 @@ para as duas não sobrescreverem a configuração uma da outra).
 - A nota é procurada pelo nome em toda a pasta raiz; se houver duas com o mesmo nome, vale a mais próxima
 - Links para notas que não existem aparecem em vermelho tracejado
 - Aba **Links** (Ctrl+3): quais notas citam a nota aberta, por `[[wikilink]]` ou `[link](nota.md)`
+- **Grafo das notas** (`Ctrl+Shift+G`): quem cita quem, com zoom, arrastar e clique para abrir.
+  A chave "Só ao redor da nota aberta" mostra só as notas a até dois passos da atual
+- **Filtrar notas** (`Ctrl+Shift+L`) pelo front matter: `tag:ct status:aberto`, `#ideia`, `-status:fechado`
+  (o `-` exclui), `prazo:2026` ou um pedaço do nome do arquivo. Clicar numa tag abre esse filtro
+- **Links quebrados** (Menu): lista os `[[wikilinks]]`, links e imagens que apontam para algo que não existe
 
 ## Abas e lado a lado
 
@@ -79,6 +99,9 @@ para as duas não sobrescreverem a configuração uma da outra).
   triângulo vermelho = algo foi removido ali (liga/desliga em Menu → Git)
 - **Histórico do arquivo** (`Ctrl+Shift+H`): escolha um commit e a versão antiga abre ao lado,
   somente leitura, para comparar (combine com a rolagem sincronizada)
+- **Comparar com uma versão** (`Ctrl+Shift+D`): abre ao lado o arquivo atual com as mudanças desde aquele
+  commit marcadas no texto: palavras que entraram em verde, que saíram riscadas em vermelho, e uma barra na
+  margem de cada bloco novo, removido ou alterado
 
 ## Compartilhar
 
@@ -101,6 +124,10 @@ para as duas não sobrescreverem a configuração uma da outra).
 | `Alt+←` / `Alt+→` / `Alt+↑` | Voltar / avançar / subir pasta |
 | `Ctrl+B`, `Ctrl+1/2/3` | Barra lateral; abas Arquivos / Sumário / Links |
 | `Ctrl+E` | Abrir no editor |
+| `Ctrl+Shift+L` / `Ctrl+Shift+G` | Filtrar notas / grafo das notas |
+| `Ctrl+Shift+D` / `Ctrl+Shift+H` | Comparar com uma versão do git / abrir versão antiga |
+| `Ctrl+Shift+R` / `Ctrl+Shift+M` | Ler em voz alta / meus destaques |
+| `Ctrl+L` | Abrir Markdown de uma URL |
 | `F11` | Modo foco |
 | `Ctrl+Q` | Fechar o app |
 
@@ -121,8 +148,14 @@ Erros ficam em `~/.cache/mdview.log` quando o app é aberto fora do terminal.
 | `main.py` | Janela: abas, lado a lado, árvore, sumário, links, menus, modo foco |
 | `docview.py` | Uma aba: página WebKit, busca, histórico, status, exportação |
 | `render.py` | Markdown → HTML (markdown-it-py + Pygments), wikilinks, slides |
-| `notes.py` | Índice das notas: resolve `[[wikilinks]]`, backlinks e tags |
+| `notes.py` | Índice das notas: resolve `[[wikilinks]]`, backlinks, tags, filtro, links quebrados e grafo |
 | `gitinfo.py` | Mudanças desde o último commit, histórico e versões antigas |
+| `mddiff.py` | Diff entre duas versões marcado no próprio Markdown |
+| `graph.py`, `assets/graph.js` | Janela do grafo das notas |
+| `highlights.py` | Destaques pessoais (fora do `.md`) |
+| `speech.py` | Ler em voz alta (spd-say) |
+| `remote.py` | Abrir `.md` de uma URL (GitHub) |
+| `changelog.py` | Janela Novidades, a partir dos commits |
 | `commands.py` | Tabela única de comandos e atalhos (teclado, paleta e janela de atalhos) |
 | `palette.py` | Janela de busca genérica |
 | `present.py` | Modo apresentação |
