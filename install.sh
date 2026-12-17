@@ -1,37 +1,33 @@
 #!/usr/bin/env bash
-# Instala o mdview em ~/.local e o define como app padrão para arquivos .md
+# Instala o mdview como um clone do repositório em ~/.local/share/mdview.
+# Dali ele se atualiza sozinho a cada commit novo na branch main.
+#
+#   bash install.sh          instala/atualiza a partir do GitHub (recomendado)
+#   bash install.sh --dev    usa ESTA pasta direto, sem atualização automática (para desenvolver)
 set -e
 cd "$(dirname "$0")"
+HERE="$(pwd)"
 
-sudo apt install -y python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 \
-  python3-markdown-it python3-mdit-py-plugins python3-linkify-it python3-pygments python3-yaml git
+grep -v '^\s*#' apt-packages.txt | xargs sudo apt install -y
 
-DEST="$HOME/.local/share/mdview"
-rm -rf "$DEST"
-mkdir -p "$DEST" "$HOME/.local/bin" "$HOME/.local/share/applications"
-cp -r ./*.py assets "$DEST"/
+if [ "$1" = "--dev" ]; then
+  /usr/bin/python3 "$HERE/updater.py" --integrate
+else
+  REPO_URL="${MDVIEW_REPO:-$(git -C "$HERE" remote get-url origin 2>/dev/null || echo https://github.com/ms-gustavo/mdview.git)}"
+  DEST="$HOME/.local/share/mdview"
+  if [ -d "$DEST/.git" ]; then
+    git -C "$DEST" remote set-url origin "$REPO_URL"
+    git -C "$DEST" fetch origin main
+    git -C "$DEST" checkout -q main
+    git -C "$DEST" merge --ff-only origin/main || echo "Aviso: a cópia instalada tem mudanças locais; não atualizei."
+  else
+    rm -rf "$DEST"   # instalação antiga (cópia sem git)
+    git clone --branch main "$REPO_URL" "$DEST"
+  fi
+  touch "$DEST/.mdview-managed"
+  /usr/bin/python3 "$DEST/updater.py" --integrate
+fi
 
-# substitui o script único da versão anterior por um lançador
-rm -f "$HOME/.local/bin/mdview"
-cat > "$HOME/.local/bin/mdview" <<EOF
-#!/bin/sh
-exec /usr/bin/python3 "$DEST/main.py" "\$@"
-EOF
-chmod 755 "$HOME/.local/bin/mdview"
-
-cat > "$HOME/.local/share/applications/mdview.desktop" <<EOF
-[Desktop Entry]
-Type=Application
-Name=mdview
-Comment=Leitor de Markdown
-Exec=$HOME/.local/bin/mdview %f
-Icon=text-x-generic
-Terminal=false
-Categories=Utility;TextTools;
-MimeType=text/markdown;text/x-markdown;
-EOF
-
-update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
 xdg-mime default mdview.desktop text/markdown
 xdg-mime default mdview.desktop text/x-markdown
 

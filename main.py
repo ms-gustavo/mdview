@@ -22,18 +22,33 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("Gtk", "3.0")
 gi.require_version("Pango", "1.0")
 gi.require_version("WebKit2", "4.1")
-from gi.repository import Gdk, Gio, GLib, Gtk, Pango, WebKit2  # noqa: E402
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango, WebKit2  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import commands as cmds  # noqa: E402
 import config  # noqa: E402
 import gitinfo  # noqa: E402
+import updater  # noqa: E402
 from docview import MD_EXT, DocView, file_uri, pretty  # noqa: E402
 from notes import NoteIndex  # noqa: E402
 from palette import Item, Palette  # noqa: E402
 from present import Presenter  # noqa: E402
 
 IGNORED_DIRS = {"node_modules", "__pycache__"}
+ICON_SVG = os.path.join(os.path.dirname(os.path.realpath(__file__)), "assets", "icon", "mdview.svg")
+ICON_PNG = os.path.join(os.path.dirname(ICON_SVG), "mdview-256.png")
+
+
+def load_logo(size):
+    """Logo como pixbuf: SVG se o sistema tiver o leitor de SVG, senão o PNG."""
+    for path in (ICON_SVG, ICON_PNG):
+        try:
+            return GdkPixbuf.Pixbuf.new_from_file_at_size(path, size, size)
+        except GLib.Error:
+            continue
+    return None
+UPDATE_EVERY_SECONDS = 6 * 60 * 60
 EDITORS = ["code", "codium", "gnome-text-editor", "gedit", "kate", "mousepad", "xed", "pluma"]
 
 APP_CSS = b"""
@@ -87,6 +102,7 @@ class Viewer(Gtk.Window):
         self.pre_focus = None
         self.index = None           # NoteIndex da pasta raiz
         self.links_gen = 0
+        self.updating = False
 
         provider = Gtk.CssProvider()
         provider.load_from_data(APP_CSS)
@@ -159,6 +175,8 @@ class Viewer(Gtk.Window):
             "width-normal": lambda: self.set_text_width("normal"),
             "width-wide": lambda: self.set_text_width("wide"),
             "width-full": lambda: self.set_text_width("full"),
+            "check-updates": lambda: self.check_updates(manual=True),
+            "about": self.show_about,
         }
 
         def act(name, cb, param=None):
@@ -185,6 +203,8 @@ class Viewer(Gtk.Window):
                                     lambda *_: self.set_sync(not self.cfg["sync_scroll"]))
         self.git_action = stateful("gitmarks", None, GLib.Variant("b", self.cfg["git_marks"]),
                                    lambda *_: self.set_git_marks(not self.cfg["git_marks"]))
+        self.autoupdate_action = stateful("autoupdate", None, GLib.Variant("b", self.cfg["auto_update"]),
+                                          lambda *_: self.set_auto_update(not self.cfg["auto_update"]))
 
     def run_command(self, cid):
         handler = self.handlers.get(cid)
@@ -312,6 +332,12 @@ class Viewer(Gtk.Window):
         sec.append_submenu("Visual", view)
         menu.append_section(None, sec)
 
+        sec = Gio.Menu()
+        cmd_item(sec, "check-updates")
+        sec.append("Atualizar automaticamente", "win.autoupdate")
+        cmd_item(sec, "about")
+        menu.append_section(None, sec)
+
         self.menu_button.set_menu_model(menu)
 
     def build_body(self):
@@ -374,7 +400,19 @@ class Viewer(Gtk.Window):
         self.paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, position=self.cfg["pane"])
         self.paned.pack1(self.sidebar, resize=False, shrink=False)
         self.paned.pack2(self.docs_paned, resize=True, shrink=False)
-        self.add(self.paned)
+
+        self.infobar = Gtk.InfoBar(message_type=Gtk.MessageType.INFO, show_close_button=True)
+        self.infobar_label = Gtk.Label(xalign=0, wrap=True, selectable=True)
+        self.infobar.get_content_area().add(self.infobar_label)
+        self.infobar_restart = self.infobar.add_button("Reiniciar agora", 1)
+        self.infobar.connect("response", self.on_infobar_response)
+        self.infobar.set_no_show_all(True)
+        self.infobar_label.show()
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        outer.pack_start(self.infobar, False, False, 0)
+        outer.pack_start(self.paned, True, True, 0)
+        self.add(outer)
 
     def make_notebook(self):
         nb = Gtk.Notebook(scrollable=True, show_border=False, group_name="mdview-docs")
@@ -398,6 +436,14 @@ class Viewer(Gtk.Window):
         self.btn_side.set_active(self.cfg["sidebar"])
         self.stack.set_visible_child_name(self.cfg["sidebar_tab"])
 
+        if self.cfg["auto_update"] and updater.is_managed():
+            GLib.timeout_add_seconds(8, lambda: (self.check_updates(), False)[1])
+            GLib.timeout_add_seconds(UPDATE_EVERY_SECONDS, lambda: (self.check_updates(), True)[1])
+
+        if target == "--restore":  # reinício depois de uma atualização
+            if self.restore_session():
+                return
+            target = None
         if target:
             target = os.path.abspath(os.path.expanduser(target))
         else:
@@ -1249,7 +1295,92 @@ class Viewer(Gtk.Window):
             return True
         return False
 
-    def on_close(self, *_):
+    # =====================================================================
+    # atualização automática e "sobre"
+    # =====================================================================
+    def check_updates(self, manual=False):
+        if self.updating:
+            return
+        if not updater.is_managed():
+            if manual:
+                self.show_infobar("Esta cópia não se atualiza sozinha: ela não foi instalada pelo install.sh "
+                                  "(ou foi instalada com --dev).", Gtk.MessageType.WARNING)
+            return
+        self.updating = True
+        if manual:
+            self.flash("Procurando atualizações…")
+
+        def work():
+            result = updater.check_and_update()
+            GLib.idle_add(self.on_update_result, result, manual)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_update_result(self, r, manual):
+        self.updating = False
+        st = r["status"]
+        if st == "updated":
+            lines = [f"<b>mdview atualizado</b> ({r['old']} → {r['new']}). Reinicie para usar a versão nova."]
+            if r["changes"]:
+                lines.append("  •  " + "\n  •  ".join(GLib.markup_escape_text(c) for c in r["changes"]))
+            if r["missing"]:
+                lines.append("<b>A versão nova precisa de pacotes:</b> <tt>sudo apt install "
+                             + " ".join(r["missing"]) + "</tt>")
+            self.show_infobar("\n".join(lines), Gtk.MessageType.INFO, restart=True, markup=True)
+        elif manual and st == "uptodate":
+            h, d = updater.version()
+            self.flash(f"Você já está na versão mais nova ({h}, {d})" if h else "Você já está na versão mais nova")
+        elif manual:
+            self.show_infobar(f"Atualização não aplicada: {r.get('reason', '')}", Gtk.MessageType.WARNING)
+        elif st == "error":
+            print("mdview: atualização falhou:", r.get("reason"), file=sys.stderr)
+        return False
+
+    def show_infobar(self, text, kind=Gtk.MessageType.INFO, restart=False, markup=False):
+        self.infobar.set_message_type(kind)
+        if markup:
+            self.infobar_label.set_markup(text)
+        else:
+            self.infobar_label.set_text(text)
+        self.infobar_restart.set_visible(restart)
+        self.infobar.show()
+
+    def on_infobar_response(self, bar, response):
+        bar.hide()
+        if response == 1:
+            self.restart()
+
+    def restart(self):
+        """Reabre o app com a versão nova, restaurando abas e pastas."""
+        self.save_state()
+        for d in self.docs():
+            d.cleanup()
+        main_py = os.path.join(updater.APP_DIR, "main.py")
+        os.execv(sys.executable, [sys.executable, main_py, "--restore"])
+
+    def set_auto_update(self, on):
+        self.cfg["auto_update"] = on
+        self.autoupdate_action.set_state(GLib.Variant("b", on))
+        config.save(self.cfg)
+        if on:
+            self.check_updates()
+
+    def show_about(self):
+        h, d = updater.version()
+        dlg = Gtk.AboutDialog(transient_for=self, modal=True, program_name="mdview",
+                              version=f"{h} · {d}" if h else "dev",
+                              comments="Leitor de Markdown para Ubuntu: abas, links entre notas, git e mais.",
+                              website=updater.REPO_WEB, website_label="github.com/ms-gustavo/mdview",
+                              license_type=Gtk.License.MIT_X11, authors=["Gustavo"])
+        logo = load_logo(128)
+        if logo:
+            dlg.set_logo(logo)
+        else:
+            dlg.set_logo_icon_name("mdview")
+        dlg.run()
+        dlg.destroy()
+
+    def save_state(self):
         cfg = self.cfg
         cfg["maximized"] = self.is_maximized()
         if not cfg["maximized"]:
@@ -1261,12 +1392,22 @@ class Viewer(Gtk.Window):
         cfg["last_file"] = self.active.path if self.active else None
         cfg["tabs"] = self.session_state()
         config.save(cfg)
+
+    def on_close(self, *_):
+        self.save_state()
         for d in self.docs():
             d.cleanup()
         return False
 
 
 def main():
+    GLib.set_prgname("mdview")       # liga a janela ao mdview.desktop (ícone certo na dock)
+    GLib.set_application_name("mdview")
+    icons = [p for p in (load_logo(s) for s in (256, 64, 32)) if p]
+    if icons:
+        Gtk.Window.set_default_icon_list(icons)
+    else:
+        Gtk.Window.set_default_icon_name("mdview")
     Viewer(sys.argv[1] if len(sys.argv) > 1 else None)
     Gtk.main()
 

@@ -9,6 +9,8 @@ COMMANDS = [
     ("Geral", "shortcuts", "Atalhos do teclado", ["F1", "<Ctrl><Shift>question", "<Ctrl>question"]),
     ("Geral", "focus", "Modo foco (tela cheia, sem barras)", ["F11"]),
     ("Geral", "quit", "Fechar o app", ["<Ctrl>q"]),
+    ("Geral", "check-updates", "Verificar atualizações", []),
+    ("Geral", "about", "Sobre o mdview", []),
 
     ("Arquivos", "quick-open", "Buscar arquivo pelo nome", ["<Ctrl>p"]),
     ("Arquivos", "search-all", "Buscar texto em todos os .md", ["<Ctrl><Shift>f"]),

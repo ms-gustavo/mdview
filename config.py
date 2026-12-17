@@ -22,6 +22,7 @@ DEFAULTS = {
     "text_width": "normal",   # narrow | normal | wide | full
     "sync_scroll": False,     # rolagem sincronizada entre os lados
     "git_marks": True,        # destacar mudanças não commitadas
+    "auto_update": True,      # buscar e aplicar atualizações da main
 }
 
 

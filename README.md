@@ -1,17 +1,34 @@
-# mdview
+<p align="center">
+  <img src="assets/icon/mdview.svg" width="128" alt="logo do mdview">
+</p>
 
-Leitor de Markdown leve para Ubuntu (GTK3 + WebKit), no padrão de renderização do GitHub,
+<h1 align="center">mdview</h1>
+
+<p align="center">
+Leitor de Markdown leve para Ubuntu (GTK3 + WebKit), no padrão de renderização do GitHub,<br>
 com abas, visão lado a lado, links entre notas e integração com git.
+</p>
 
 ## Instalar
 
 ```bash
-bash install.sh
+git clone git@github.com:ms-gustavo/mdview.git && cd mdview && bash install.sh
 ```
 
-Instala em `~/.local/share/mdview`, cria o comando `mdview` e vira o app padrão para `.md`.
-Dependências (via apt): `python3-gi`, `gir1.2-gtk-3.0`, `gir1.2-webkit2-4.1`, `python3-markdown-it`,
-`python3-mdit-py-plugins`, `python3-linkify-it`, `python3-pygments`, `python3-yaml` e `git` (opcional).
+O `install.sh` instala os pacotes do apt (lista em `apt-packages.txt`), clona o repositório em
+`~/.local/share/mdview`, cria o comando `mdview`, o ícone e o atalho no menu de apps, e deixa o mdview
+como app padrão para `.md`. A pasta onde você clonou pode ser apagada depois.
+
+## Atualização automática
+
+A cópia instalada acompanha a branch **main**: ao abrir, e a cada 6 horas, o mdview busca commits novos
+em segundo plano e aplica (só avança, nunca sobrescreve mudanças locais). Quando atualiza, aparece uma barra
+com o que mudou e o botão **Reiniciar agora**, que reabre o app com as mesmas abas.
+
+- Menu → **Verificar atualizações** força a busca; **Atualizar automaticamente** liga/desliga
+- Se a versão nova precisar de um pacote do apt que você não tem, a barra mostra o `sudo apt install` certo
+- Pela linha de comando: `~/.local/share/mdview/updater.py --update`
+- Para desenvolver: `bash install.sh --dev` faz o comando `mdview` usar a pasta do seu clone, sem atualização automática
 
 ## Uso
 
@@ -103,7 +120,9 @@ Erros ficam em `~/.cache/mdview.log` quando o app é aberto fora do terminal.
 | `palette.py` | Janela de busca genérica |
 | `present.py` | Modo apresentação |
 | `config.py` | Estado salvo |
-| `assets/` | CSS, JS da página e bibliotecas locais (KaTeX, Mermaid, com suas licenças) |
+| `updater.py` | Atualização automática pela main e integração com o desktop (lançador, ícone, atalho) |
+| `install.sh`, `apt-packages.txt` | Instalação |
+| `assets/` | CSS, JS da página, logo (`assets/icon/`) e bibliotecas locais (KaTeX, Mermaid, com suas licenças) |
 
 ## Licença
 
