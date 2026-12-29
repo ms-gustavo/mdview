@@ -56,6 +56,7 @@ COMMANDS = [
     ("Visual", "tab-files", "Barra lateral: Arquivos", ["<Ctrl>1"]),
     ("Visual", "tab-outline", "Barra lateral: Sumário", ["<Ctrl>2"]),
     ("Visual", "tab-links", "Barra lateral: Links (quem cita esta nota)", ["<Ctrl>3"]),
+    ("Visual", "tab-tasks", "Barra lateral: Tarefas de todas as notas", ["<Ctrl>4"]),
     ("Visual", "zoom-in", "Aumentar zoom", ["<Ctrl>plus", "<Ctrl><Shift>plus", "<Ctrl>equal", "<Ctrl>KP_Add"]),
     ("Visual", "zoom-out", "Diminuir zoom", ["<Ctrl>minus", "<Ctrl>KP_Subtract"]),
     ("Visual", "zoom-reset", "Zoom normal", ["<Ctrl>0", "<Ctrl>KP_0"]),
@@ -63,6 +64,7 @@ COMMANDS = [
     ("Visual", "theme-light", "Tema: claro", []),
     ("Visual", "theme-dark", "Tema: escuro", []),
     ("Visual", "live-marks", "Destacar mudanças ao vivo (liga/desliga)", []),
+    ("Visual", "link-preview", "Prévia ao parar o mouse num link (liga/desliga)", []),
     ("Visual", "width-narrow", "Largura do texto: estreita", []),
     ("Visual", "width-normal", "Largura do texto: normal", []),
     ("Visual", "width-wide", "Largura do texto: larga", []),
@@ -79,6 +81,8 @@ MOUSE_HINTS = [
     "Clique numa imagem: ampliar",
     "Selecionar texto: botão Destacar (clique no destaque para remover)",
     "Clique no título de uma tabela: ordenar",
+    "Parar o mouse num link para outra nota ou numa nota de rodapé: prévia",
+    "Clique num [[link]] vermelho: cria a nota e abre no editor",
     "Clique numa tarefa [ ]: marca e salva no arquivo",
 ]
 

@@ -28,6 +28,12 @@ TAG_KEYS = ("tags", "tag", "keywords")
 WORDS_PER_MINUTE = 220
 
 _FORMATTER = HtmlFormatter(nowrap=True)
+# [[arquivo]] com estas extensões é anexo, não nota
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif", ".bmp")
+ATTACH_EXT = IMAGE_EXT + (".pdf", ".mp3", ".mp4", ".webm", ".ogg", ".wav", ".zip", ".csv")
+MAX_EMBEDS = 60       # notas embutidas por página, somando as embutidas dentro de outras
+MAX_EMBED_DEPTH = 3
+MAX_EXCERPT_BYTES = 1024 * 1024
 _WIKI_RE = re.compile(r"\[\[([^\[\]\n]+)\]\]")
 
 
@@ -140,9 +146,137 @@ def _wikilink_render(self, tokens, idx, options, env):
         return f'<a class="wikilink" href="#{html.escape(slugify(heading))}">{label}</a>'
     target = resolve(name, env.get("path")) if resolve else None
     if not target:
-        return f'<a class="wikilink missing" title="Nota não encontrada">{label}</a>'
+        if not resolve or name.lower().endswith(ATTACH_EXT):
+            return f'<a class="wikilink missing" title="Arquivo não encontrado">{label}</a>'
+        return (f'<a class="wikilink missing" data-new="{html.escape(name)}" '
+                f'title="Esta nota ainda não existe: clique para criar">{label}</a>')
     href = file_uri(target) + (f"#{urllib.parse.quote(slugify(heading))}" if heading else "")
     return f'<a class="wikilink" href="{href}">{label}</a>'
+
+
+# ---------- ![[nota]], ![[nota#Título]] e ![[imagem.png|300]] ----------
+def _embed_rule(state, silent):
+    if not state.src.startswith("![[", state.pos):
+        return False
+    state.pos += 1
+    if not _wikilink_rule(state, silent):
+        state.pos -= 1
+        return False
+    if not silent:
+        state.tokens[-1].type = "embed"
+    return True
+
+
+def _embed_blocks(state):
+    """Um parágrafo só com ![[...]] vira bloco: o conteúdo da nota não cabe dentro de um <p>."""
+    out, toks, i = [], state.tokens, 0
+    while i < len(toks):
+        kids = toks[i + 1].children or [] if toks[i].type == "paragraph_open" else []
+        embeds = [c for c in kids if c.type == "embed"]
+        if embeds and all(c.type in ("embed", "softbreak", "hardbreak") or (c.type == "text" and not c.content.strip())
+                          for c in kids):
+            for c in embeds:
+                c.type, c.block, c.map, c.level = "embed_block", True, toks[i].map, toks[i].level
+                out.append(c)
+            i += 3
+        else:
+            out.append(toks[i])
+            i += 1
+    state.tokens = out
+
+
+def _embed_image(content, env):
+    name, _heading, alias = split_wikilink(content)
+    if not name.lower().endswith(IMAGE_EXT):
+        return None
+    resolve = env.get("resolve")
+    target = resolve(name, env.get("path")) if resolve else None
+    if not target:
+        return f'<a class="wikilink missing" title="Imagem não encontrada">{html.escape(name)}</a>'
+    size = re.fullmatch(r"(\d{1,4})(?:x\d{1,4})?", alias)
+    attr = f' width="{size.group(1)}"' if size else ""
+    return f'<img src="{html.escape(file_uri(target))}" alt="{html.escape("" if size else alias or name)}"{attr}>'
+
+
+def _embed_inline(self, tokens, idx, options, env):
+    return _embed_image(tokens[idx].content, env) or _wikilink_render(self, tokens, idx, options, env)
+
+
+def _embed_block(self, tokens, idx, options, env):
+    img = _embed_image(tokens[idx].content, env)
+    if img:
+        return _with_line(f"<p>{img}</p>\n", tokens[idx])
+    link = _wikilink_render(self, tokens, idx, options, env)
+    name, heading, _alias = split_wikilink(tokens[idx].content)
+    resolve, shared = env.get("resolve"), env.get("shared")
+    target = (resolve(name, env.get("path")) if resolve else None) if name else env.get("path")
+    stack = env.get("stack", ())
+    note = ""
+    if target and shared is not None and not target.lower().endswith(ATTACH_EXT):
+        key = (target, slugify(heading) if heading else "")
+        shared["files"].add(target)
+        if key in stack or (target, "") in stack[1:] or (not heading and target == env.get("path")):
+            note = "esta nota já está aberta acima"
+        elif len(stack) > MAX_EMBED_DEPTH or shared["count"] >= MAX_EMBEDS:
+            note = "embutidas demais: abra a nota para ver"
+        else:
+            shared["count"] += 1
+            part = excerpt(target, resolve, heading, shared=shared, stack=stack + (key,))
+            if part is None:
+                note = "título não encontrado" if heading else "não consegui ler a nota"
+            else:
+                return _with_line(f'<div class="embed"><div class="embed-title">{link}</div>\n{part}</div>\n',
+                                  tokens[idx])
+    note = f' <span class="embed-note">({note})</span>' if note else ""
+    return _with_line(f"<p>{link}{note}</p>\n", tokens[idx])
+
+
+def _shared():
+    """O que as notas embutidas somam à página: quantas são, quais arquivos e se há fórmulas ou diagramas."""
+    return {"count": 0, "files": set(), "math": False, "mermaid": False}
+
+
+def excerpt(path, resolve=None, heading="", budget=None, shared=None, stack=()):
+    """HTML de uma nota (ou só da seção `heading`) para mostrar dentro de outra; None se não der.
+
+    budget: para depois de mais ou menos tantas letras, sem cortar um bloco no meio.
+    """
+    try:
+        if os.path.getsize(path) > MAX_EXCERPT_BYTES:
+            return None
+        text, _ = read_text(path)
+    except OSError:
+        return None
+    shared = shared if shared is not None else _shared()
+    env = {"path": path, "resolve": resolve, "shared": shared, "stack": stack or ((path, ""),)}
+    tokens = [t for t in _MD.parse(text, env) if t.type != "front_matter"]
+    if heading:
+        slug = slugify(heading)
+        start = next((i for i, t in enumerate(tokens) if t.type == "heading_open" and t.attrGet("id") == slug), None)
+        if start is None:
+            return None
+        end = next((i for i in range(start + 1, len(tokens)) if tokens[i].type == "heading_open"
+                    and tokens[i].level <= tokens[start].level and tokens[i].tag <= tokens[start].tag), len(tokens))
+        tokens = [t for t in tokens[start:end]]
+        foot = next((i for i, t in enumerate(tokens) if t.type == "footnote_block_open"), None)
+        tokens = tokens[:foot]
+    more = False
+    if budget:
+        used, depth = 0, 0
+        for i, t in enumerate(tokens):
+            depth += t.nesting
+            used += len(t.content)
+            if depth == 0 and used >= budget and i + 1 < len(tokens):
+                tokens, more = tokens[:i + 1], True
+                break
+    shared["math"] = shared["math"] or _has(tokens, MATH_TYPES)
+    body = _alerts(_MD.renderer.render(tokens, _MD.options, env))
+    shared["mermaid"] = shared["mermaid"] or bool(env.get("mermaid"))
+    # as linhas e os ids são da outra nota: não podem se misturar com os da página
+    body = re.sub(r' (?:data-line|id)="[^"]*"', "", body)
+    body = body.replace('href="#', f'href="{html.escape(file_uri(path))}#')
+    body = absolutize(body, file_uri(os.path.dirname(path)) + "/")
+    return body + ("<p class='embed-note'>…</p>" if more else "")
 
 
 def _line_attrs(state):
@@ -161,11 +295,15 @@ def _build():
     md.use(anchors_plugin, min_level=1, max_level=6)
     md.use(deflist_plugin)
     md.inline.ruler.before("link", "wikilink", _wikilink_rule)
+    md.inline.ruler.before("link", "embed", _embed_rule)
+    md.core.ruler.push("embed_blocks", _embed_blocks)
     md.core.ruler.push("line_attrs", _line_attrs)
     md.renderer.fence_default = md.renderer.rules["fence"]
     md.add_render_rule("fence", _fence)
     md.add_render_rule("front_matter", _front_matter)
     md.add_render_rule("wikilink", _wikilink_render)
+    md.add_render_rule("embed", _embed_inline)
+    md.add_render_rule("embed_block", _embed_block)
     return md
 
 
@@ -238,7 +376,8 @@ def read_text(path):
 
 def render_text(text, path=None, resolve=None, truncated=False):
     """Retorna dict: body, headings [(nível, texto, id)], math, mermaid, words, minutes, tags."""
-    env = {"path": path, "resolve": resolve}
+    shared = _shared()
+    env = {"path": path, "resolve": resolve, "shared": shared, "stack": ((path, ""),)}
     tokens = _MD.parse(text, env)
     body = _alerts(_MD.renderer.render(tokens, _MD.options, env))
     if truncated:
@@ -251,8 +390,9 @@ def render_text(text, path=None, resolve=None, truncated=False):
     return {
         "body": body,
         "headings": _headings(tokens),
-        "math": _has(tokens, MATH_TYPES),
-        "mermaid": bool(env.get("mermaid")),
+        "math": _has(tokens, MATH_TYPES) or shared["math"],
+        "mermaid": bool(env.get("mermaid")) or shared["mermaid"],
+        "embeds": shared["files"],
         "words": words,
         "minutes": max(1, round(words / WORDS_PER_MINUTE)) if words else 0,
         "tags": tags,
@@ -266,7 +406,8 @@ def render(path, resolve=None):
 
 def render_slides(text, path=None, resolve=None):
     """Divide o documento em slides nas linhas '---' (fora de blocos de código)."""
-    env = {"path": path, "resolve": resolve}
+    shared = _shared()
+    env = {"path": path, "resolve": resolve, "shared": shared, "stack": ((path, ""),)}
     tokens = _MD.parse(text, env)
     chunks, current = [], []
     for t in tokens:
@@ -281,8 +422,8 @@ def render_slides(text, path=None, resolve=None):
     slides = [_alerts(_MD.renderer.render(c, _MD.options, env)) for c in chunks if c]
     return {
         "slides": slides or ["<p class='empty'>Documento vazio</p>"],
-        "math": _has(tokens, MATH_TYPES),
-        "mermaid": bool(env.get("mermaid")),
+        "math": _has(tokens, MATH_TYPES) or shared["math"],
+        "mermaid": bool(env.get("mermaid")) or shared["mermaid"],
     }
 
 

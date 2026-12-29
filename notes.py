@@ -6,6 +6,7 @@ import time
 import urllib.parse
 
 import render
+import tasks
 from textfold import fold
 
 MAX_FILES = 20000
@@ -38,10 +39,13 @@ class NoteIndex:
         self.root, self.ignored, self.exts = root, ignored, exts
         self._index = None      # (arquivos, {nome: [caminhos]}), trocado de uma vez só
         self._tag_cache = {}    # caminho → (mtime, tamanho, tags)
+        self._task_cache = {}   # caminho → (mtime, tamanho, tarefas)
+        self._attach = None     # {nome do anexo: [caminhos]}
 
     def invalidate(self):
         # backlinks/tags rodam em thread: elas seguem com o índice que já pegaram, nunca veem um None no meio
         self._index = None
+        self._attach = None
 
     def _snapshot(self):
         index = self._index
@@ -64,6 +68,8 @@ class NoteIndex:
         if not name:
             return None
         base_dir = os.path.dirname(from_path) if from_path else self.root
+        if name.lower().endswith(render.ATTACH_EXT):
+            return self._resolve_attachment(name, base_dir)
         if "/" in name or name.lower().endswith(self.exts):
             for base in (base_dir, self.root):
                 cand = os.path.normpath(os.path.join(base, name))
@@ -80,6 +86,43 @@ class NoteIndex:
             return cands[0]
         # várias notas com o mesmo nome: a mais próxima de quem cita
         return max(cands, key=lambda c: (len(os.path.commonpath([c, base_dir])), -len(c)))
+
+    def _resolve_attachment(self, name, base_dir):
+        """Imagem ou outro anexo: ao lado da nota, na raiz ou em qualquer pasta, pelo nome."""
+        for base in (base_dir, self.root):
+            cand = os.path.normpath(os.path.join(base, name))
+            if os.path.isfile(cand):
+                return cand
+        found = self._attach
+        if found is None:
+            found = {}
+            for p in list_markdown(self.root, self.ignored, render.ATTACH_EXT):
+                found.setdefault(os.path.basename(p).lower(), []).append(p)
+            self._attach = found
+        cands = [c for c in found.get(os.path.basename(name).lower(), [])
+                 if c.lower().endswith(os.sep + name.lower().strip("/"))]
+        return max(cands, key=lambda c: (len(os.path.commonpath([c, base_dir])), -len(c)), default=None)
+
+    # ---------- tarefas ----------
+    def tasks(self, cancelled=lambda: False):
+        """[(arquivo, linha 0-based, feita?, linha original)] de todas as notas. Relê só as que mudaram."""
+        out, cache = [], {}
+        for p in sorted(self.files, key=lambda p: os.path.relpath(p, self.root).lower()):
+            if cancelled():
+                return None
+            try:
+                st = os.stat(p)
+                hit = self._task_cache.get(p)
+                if not hit or hit[:2] != (st.st_mtime_ns, st.st_size):
+                    if st.st_size > MAX_FILE_BYTES:
+                        continue
+                    hit = (st.st_mtime_ns, st.st_size, tasks.find(render.read_text(p)[0]))
+            except OSError:
+                continue
+            cache[p] = hit
+            out += [(p, n, done, line) for n, done, line in hit[2]]
+        self._task_cache = cache
+        return out
 
     # ---------- backlinks ----------
     def links_from(self, text, from_path):

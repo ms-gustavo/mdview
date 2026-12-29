@@ -18,7 +18,6 @@ import remote
 import render
 
 MD_EXT = (".md", ".markdown", ".mdown", ".mkd")
-_TASK_RE = re.compile(r"^(\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\])")
 ASSETS = render.ASSETS
 TEXT_WIDTHS = {"narrow": "720px", "normal": "880px", "wide": "1120px", "full": "none"}
 
@@ -207,6 +206,7 @@ class DocView(Gtk.Box):
         self.text = None            # texto que está na tela
         self.base_text = None       # texto da última vez que as mudanças foram vistas
         self.reload_id = None
+        self.embed_monitors = {}    # notas embutidas com ![[nota]]
         self.headings = []
         self.info = {}
         self.tab_label = TabLabel(self)
@@ -285,13 +285,13 @@ class DocView(Gtk.Box):
     # =====================================================================
     # conteúdo
     # =====================================================================
-    def page(self, doc, pos=None, anchor=None, git=None, marks=None, live=None):
+    def page(self, doc, pos=None, anchor=None, git=None, marks=None, live=None, focus=None):
         self.page_id += 1
         self.pos = pos
         if not live:
             self.livebar.hide()
         state = {"page": self.page_id, "pos": pos, "anchor": anchor, "git": git or [], "live": live or [],
-                 "readonly": not self.path}
+                 "readonly": not self.path, "focus": focus, "preview": self.app.cfg["link_preview"]}
         if marks is not None:
             state["highlights"] = marks
         cfg = self.app.cfg
@@ -305,6 +305,7 @@ class DocView(Gtk.Box):
         if self.reload_id:
             GLib.source_remove(self.reload_id)
             self.reload_id = None
+        self.watch_embeds(())
 
     def show_empty(self, msg=EMPTY_MSG):
         self.leave()
@@ -323,8 +324,8 @@ class DocView(Gtk.Box):
         self.update_status()
         self.app.doc_changed(self, False)
 
-    def open(self, path, push=True, pos=None, find=None, anchor=None):
-        """Sem pos, find ou anchor, abre onde a leitura parou."""
+    def open(self, path, push=True, pos=None, find=None, anchor=None, line=None):
+        """Sem pos, find, anchor ou line, abre onde a leitura parou."""
         path = os.path.abspath(path)
         if not os.path.isfile(path):
             self.app.toast(f"Arquivo não encontrado: {pretty(path)}")
@@ -332,7 +333,7 @@ class DocView(Gtk.Box):
         changed = path != self.path or self.snapshot is not None
         if changed:
             self.leave()
-        if pos is None and not find and not anchor:
+        if pos is None and not find and not anchor and line is None:
             pos = (self.tab_pos.get(path) or positions.get(path)) if changed else self.pos
         text = ""
         try:
@@ -354,11 +355,12 @@ class DocView(Gtk.Box):
         self.info = {"words": doc["words"], "minutes": doc["minutes"], "git": git}
         self.tab_label.set_text(os.path.basename(path), pretty(path))
         marks = highlights.for_file(path)
-        self.guard.load(self.page(doc, pos, anchor, git, marks, live), file_uri(os.path.dirname(path)) + "/")
+        self.guard.load(self.page(doc, pos, anchor, git, marks, live, line), file_uri(os.path.dirname(path)) + "/")
         if changed:
             if push:
                 self.push_history(path)
             self.watch(path)
+        self.watch_embeds(doc.get("embeds", ()))
         self.update_status()
         self.app.doc_changed(self, changed)
 
@@ -524,6 +526,10 @@ class DocView(Gtk.Box):
             self.app.flash("Trecho destacado (fica só no mdview, o arquivo não muda)", self)
         elif kind == "hl-remove" and self.path:
             highlights.remove(self.path, msg.get("id", ""))
+        elif kind == "preview":
+            self.show_preview(msg.get("id"), str(msg.get("href", "")))
+        elif kind == "new-note" and (self.path or self.snapshot):
+            self.app.create_note(str(msg.get("name", "")), self, str(msg.get("where", "here")))
         elif kind == "spy" and self.app.active is self:
             self.app.outline_spy(msg.get("id"))
         elif kind == "pos" and msg.get("page") == self.page_id:
@@ -535,24 +541,46 @@ class DocView(Gtk.Box):
 
     def toggle_task(self, line, checked):
         """Marca/desmarca a tarefa "- [ ]" da linha `line` (0-based) direto no arquivo."""
-        if not self.path or not isinstance(line, int):
-            return
-        try:
-            if os.path.getsize(self.path) > render.MAX_BYTES:
-                raise ValueError("arquivo grande demais")
-            with open(self.path, encoding="utf-8", newline="") as f:
-                lines = f.read().splitlines(keepends=True)
-            m = _TASK_RE.match(lines[line]) if 0 <= line < len(lines) else None
-            if not m:
-                raise ValueError("não achei a tarefa nessa linha (o arquivo mudou?)")
-            lines[line] = m.group(1) + ("x" if checked else " ") + m.group(3) + lines[line][m.end():]
-            with open(self.path, "w", encoding="utf-8", newline="") as f:
-                f.write("".join(lines))
-            if self.base_text is not None:  # foi o próprio usuário: não conta como mudança ao vivo
-                self.base_text = livediff.with_task(self.base_text, self.text, line, lines[line])
-        except (OSError, ValueError, UnicodeDecodeError) as e:
-            self.app.flash(f"Não consegui salvar a tarefa: {e}", self)
+        if self.path and isinstance(line, int) and not self.app.toggle_task(self.path, line, checked):
             self.reload_keep_scroll()
+
+    def task_saved(self, line, old, new):
+        """O próprio usuário marcou a tarefa: não conta como mudança ao vivo."""
+        shown = livediff.split(self.text or "")
+        if self.base_text is not None and line < len(shown) and shown[line] == old:
+            self.base_text = livediff.with_task(self.base_text, self.text, line, new)
+
+    # ---------- prévia de links e notas embutidas ----------
+    def show_preview(self, token, uri):
+        """Manda para a página o começo da nota (ou a seção) que o link sob o mouse aponta."""
+        if not self.app.cfg["link_preview"] or (self.snapshot and self.snapshot["kind"] == "remote"):
+            return
+        base = self.path or (self.snapshot["path"] if self.snapshot else None)
+        target, _, anchor = uri.partition("#")
+        anchor = urllib.parse.unquote(anchor)
+        if not base or not target.startswith("file://"):
+            return
+        path = Gio.File.new_for_uri(target).get_path()
+        if path and anchor and os.path.isdir(path):
+            path = base  # [[#Título]] aponta para a própria nota
+        if not path or not path.lower().endswith(MD_EXT) or not os.path.isfile(path):
+            return
+        body = render.excerpt(path, self.app.resolve_wikilink, anchor, budget=1200)
+        if body is not None:
+            title = os.path.splitext(os.path.basename(path))[0]
+            self.run_js(f"window.mdviewPreview({json.dumps(token)}, {json.dumps(title)}, {json.dumps(body)})")
+
+    def watch_embeds(self, paths):
+        """A página também recarrega quando muda uma nota embutida nela."""
+        for p in set(self.embed_monitors) - set(paths):
+            self.embed_monitors.pop(p).cancel()
+        for p in set(paths) - set(self.embed_monitors) - {self.path}:
+            mon = Gio.File.new_for_path(p).monitor_file(Gio.FileMonitorFlags.NONE, None)
+            mon.connect("changed", self.on_file_changed)
+            self.embed_monitors[p] = mon
+
+    def goto_line(self, line):
+        self.run_js(f"window.mdviewFocusLine({int(line)})")
 
     def set_zoom(self, level):
         self.web.set_zoom_level(level)
@@ -573,8 +601,9 @@ class DocView(Gtk.Box):
     def export_html(self, out, done):
         js = """(() => {
           const root = document.documentElement.cloneNode(true);
-          root.querySelectorAll('script, .copy, .lightbox, .table-tools, .hl-pop').forEach(e => e.remove());
+          root.querySelectorAll('script, .copy, .lightbox, .table-tools, .hl-pop, .preview').forEach(e => e.remove());
           root.querySelectorAll('.speaking').forEach(e => e.classList.remove('speaking'));
+          root.querySelectorAll('[data-new]').forEach(e => { e.removeAttribute('data-new'); e.removeAttribute('title'); });
           root.querySelectorAll('[data-line]').forEach(e => e.removeAttribute('data-line'));
           root.querySelectorAll('.git-add, .git-mod, .git-del').forEach(e => e.classList.remove('git-add', 'git-mod', 'git-del'));
           root.querySelectorAll('.live-add, .live-mod, .live-del').forEach(e => { e.classList.remove('live-add', 'live-mod', 'live-del', 'live-at'); e.removeAttribute('title'); });

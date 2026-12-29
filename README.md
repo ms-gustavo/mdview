@@ -83,7 +83,14 @@ para as duas não sobrescreverem a configuração uma da outra).
 
 - `[[nota]]`, `[[pasta/nota]]`, `[[nota#Título]]`, `[[nota|texto do link]]` e `[[#Título]]`
 - A nota é procurada pelo nome em toda a pasta raiz; se houver duas com o mesmo nome, vale a mais próxima
-- Links para notas que não existem aparecem em vermelho tracejado
+- Links para notas que não existem aparecem em vermelho tracejado; **clicar cria a nota** e abre no seu editor.
+  `[[nota]]` nasce ao lado de quem cita, `[[pasta/nota]]` a partir da pasta raiz
+- **Embutir:** `![[nota]]` ou `![[nota#Título]]` sozinho no parágrafo mostra o conteúdo ali mesmo, e
+  `![[imagem.png]]` ou `![[imagem.png|300]]` (largura) mostra a imagem. No meio de um texto, a nota vira só um link
+- **Prévia:** pare o mouse num link para outra nota (ou numa nota de rodapé) para ver o começo dela, ou a seção
+  citada, sem sair da página. Liga/desliga em Menu → Visual
+- Aba **Tarefas** (Ctrl+4): os `- [ ]` de todas as notas da pasta, agrupados por nota. Marcar ali salva no arquivo;
+  clicar no texto abre a nota na tarefa
 - Aba **Links** (Ctrl+3): quais notas citam a nota aberta, por `[[wikilink]]` ou `[link](nota.md)`
 - **Grafo das notas** (`Ctrl+Shift+G`): quem cita quem, com zoom, arrastar e clique para abrir.
   A chave "Só ao redor da nota aberta" mostra só as notas a até dois passos da atual
@@ -130,7 +137,7 @@ As buscas ignoram acentos e maiúsculas: `acao` encontra "Ação".
 | `Ctrl+T` / `Ctrl+W` / `Ctrl+Shift+T` | Nova aba / fechar / reabrir |
 | `Ctrl+\` | Lado a lado |
 | `Alt+←` / `Alt+→` / `Alt+↑` | Voltar / avançar / subir pasta |
-| `Ctrl+B`, `Ctrl+1/2/3` | Barra lateral; abas Arquivos / Sumário / Links |
+| `Ctrl+B`, `Ctrl+1/2/3/4` | Barra lateral; abas Arquivos / Sumário / Links / Tarefas |
 | `F8` / `Shift+F8` / `Ctrl+F8` | Próxima mudança ao vivo / anterior / marcar como vistas |
 | `Ctrl+E` | Abrir no editor |
 | `Ctrl+Shift+L` / `Ctrl+Shift+G` | Filtrar notas / grafo das notas |
@@ -162,6 +169,7 @@ Erros ficam em `~/.cache/mdview.log` quando o app é aberto fora do terminal.
 | `mddiff.py` | Diff entre duas versões marcado no próprio Markdown |
 | `graph.py`, `assets/graph.js` | Janela do grafo das notas |
 | `livediff.py` | O que mudou no arquivo enquanto ele está aberto |
+| `tasks.py` | Tarefas `- [ ]`: achar nas notas e marcar no arquivo |
 | `positions.py` | Onde a leitura de cada nota parou |
 | `textfold.py` | Busca sem acento |
 | `highlights.py` | Destaques pessoais (fora do `.md`) |

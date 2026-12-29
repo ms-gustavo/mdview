@@ -161,6 +161,7 @@
   // ---- checklists: clicar salva no arquivo ----
   document.querySelectorAll("input.task-list-item-checkbox").forEach((box) => {
     const li = box.closest("li[data-line]");
+    if (box.closest(".embed")) { box.disabled = true; return; }  // a tarefa é de outra nota
     if (cfg.readonly || !li || cfg.present) { box.disabled = true; return; }
     box.title = "Clique para marcar/desmarcar (salva no arquivo)";
     box.addEventListener("change", () => {
@@ -236,7 +237,7 @@
   });
 
   // ---- destaques pessoais (guardados fora do .md) ----
-  const SKIP = "script, style, .copy, .table-tools, .katex-mathml, svg, pre.mermaid, .hl-pop, .frontmatter";
+  const SKIP = "script, style, .copy, .table-tools, .katex-mathml, svg, pre.mermaid, .hl-pop, .preview, .frontmatter";
   const textIndex = () => {
     const nodes = [];
     let text = "";
@@ -350,7 +351,7 @@
     const anchor = !sel.isCollapsed && sel.anchorNode ?
       (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement) : null;
     const all = [...document.body.querySelectorAll("h1, h2, h3, h4, h5, h6, p, li, dt, dd, th, td, figcaption")]
-      .filter((el) => !el.closest("pre, .frontmatter, .table-tools, .footnotes, .lightbox") &&
+      .filter((el) => !el.closest("pre, .frontmatter, .table-tools, .footnotes, .lightbox, .preview") &&
         !el.querySelector("p, li, h1, h2, h3, h4, h5, h6, dt, dd"));
     let start = 0;
     if (anchor) {
@@ -380,6 +381,94 @@
       if (r.top < 60 || r.bottom > window.innerHeight - 60) el.scrollIntoView({ block: "center", behavior: "smooth" });
     }
   };
+
+  // ---- [[link]] vermelho: criar a nota ----
+  document.addEventListener("click", (ev) => {
+    const a = ev.target.closest && ev.target.closest("a[data-new]");
+    if (!a || cfg.present) return;
+    ev.preventDefault();
+    post({ type: "new-note", name: a.dataset.new,
+           where: ev.ctrlKey && ev.shiftKey ? "side" : ev.ctrlKey ? "tab" : "here" });
+  });
+
+  // ---- prévia ao parar o mouse num link para outra nota ou numa nota de rodapé ----
+  if (cfg.preview && !cfg.present) {
+    const box = document.createElement("div");
+    box.className = "preview";
+    let link = null, showTimer = null, hideTimer = null, token = 0;
+    const hide = () => {
+      clearTimeout(showTimer);
+      clearTimeout(hideTimer);
+      hideTimer = null;
+      link = null;
+      token += 1;  // uma resposta atrasada do app não abre mais nada
+      box.remove();
+    };
+    const place = () => {
+      const r = link.getBoundingClientRect();
+      box.style.visibility = "hidden";
+      document.body.appendChild(box);
+      const w = box.offsetWidth, h = box.offsetHeight;
+      const below = r.bottom + 6 + h <= window.innerHeight || r.top < window.innerHeight / 2;
+      box.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - w - 8))}px`;
+      box.style.top = below ? `${r.bottom + 6}px` : `${Math.max(8, r.top - h - 6)}px`;
+      box.style.visibility = "";
+      box.scrollTop = 0;
+    };
+    const fill = (title, body) => {
+      box.innerHTML = body;  // scripts do .md não rodam: a CSP da página só aceita os do app
+      box.querySelectorAll("input").forEach((i) => (i.disabled = true));
+      box.querySelectorAll("pre.mermaid").forEach((p) => (p.textContent = "[diagrama]"));
+      if (window.katex) box.querySelectorAll(".math").forEach((el) => {
+        if (!el.querySelector(".katex")) try {
+          katex.render(el.textContent.trim(), el, { displayMode: el.classList.contains("block"), throwOnError: false });
+        } catch (e) { /* mantém o texto cru */ }
+      });
+      if (title) {
+        const t = document.createElement("div");
+        t.className = "embed-title";
+        t.textContent = title;
+        box.prepend(t);
+      }
+      place();
+    };
+    window.mdviewPreview = (id, title, body) => { if (id === token && link) fill(title, body); };
+    const ask = () => {
+      const href = link.getAttribute("href") || "";
+      if (link.closest(".footnote-ref")) {
+        const note = document.getElementById(decodeURIComponent(href.slice(1)));
+        if (!note) return;
+        const c = note.cloneNode(true);
+        c.querySelectorAll(".footnote-backref, .copy").forEach((e) => e.remove());
+        c.querySelectorAll("[id]").forEach((e) => e.removeAttribute("id"));
+        fill("", c.innerHTML);
+      } else {
+        post({ type: "preview", id: token, href: link.href });
+      }
+    };
+    const wants = (a) => {
+      const href = a.getAttribute("href") || "";
+      if (a.closest(".footnote-ref")) return href.startsWith("#");
+      return a.protocol === "file:" && !a.classList.contains("footnote-backref") &&
+        (/\.(md|markdown|mdown|mkd)$/i.test(a.pathname) || href.startsWith("#"));
+    };
+    document.addEventListener("mouseover", (ev) => {
+      if (box.contains(ev.target)) { clearTimeout(hideTimer); hideTimer = null; return; }
+      const a = ev.target.closest && ev.target.closest("a[href]");
+      if (a && a === link) { clearTimeout(hideTimer); hideTimer = null; return; }
+      if (a && wants(a)) {
+        hide();
+        link = a;
+        showTimer = setTimeout(ask, 350);
+      } else if (link && !hideTimer) {
+        hideTimer = setTimeout(hide, 220);  // dá tempo de levar o mouse até a prévia
+      }
+    });
+    document.documentElement.addEventListener("mouseleave", () => { if (link && !hideTimer) hideTimer = setTimeout(hide, 220); });
+    document.addEventListener("mousedown", (ev) => { if (!box.contains(ev.target)) hide(); });
+    document.addEventListener("keydown", hide);
+    window.addEventListener("scroll", hide, { passive: true });
+  }
 
   // ---- imagens: clique amplia ----
   document.addEventListener("click", (ev) => {
@@ -433,6 +522,18 @@
     if (el) el.scrollIntoView({ block: "start" });
   };
 
+  // ---- ir para uma linha do .md (painel de tarefas) ----
+  window.mdviewFocusLine = (line) => {
+    let hit = null;
+    for (const b of lineBlocks) if (b.line <= line && (!hit || b.line >= hit.line)) hit = b;
+    if (!hit) return;
+    wanted = null;
+    hit.el.scrollIntoView({ block: hit.el.offsetHeight > window.innerHeight * .8 ? "start" : "center" });
+    hit.el.classList.remove("focus-line");
+    void hit.el.offsetWidth;  // reinicia a animação
+    hit.el.classList.add("focus-line");
+  };
+
   // ---- modo apresentação ----
   if (cfg.present) {
     const slides = [...document.querySelectorAll(".slide")];
@@ -466,7 +567,8 @@
 
   window.addEventListener("load", () => {
     ready = true;
-    if (cfg.pos && !cfg.anchor) { wanted = cfg.pos; restorePos(); }
+    if (Number.isInteger(cfg.focus)) window.mdviewFocusLine(cfg.focus);
+    else if (cfg.pos && !cfg.anchor) { wanted = cfg.pos; restorePos(); }
     if (cfg.anchor) window.mdviewGoto(cfg.anchor);
     spy();
   });

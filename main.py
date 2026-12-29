@@ -33,6 +33,7 @@ import gitinfo  # noqa: E402
 import highlights  # noqa: E402
 import remote  # noqa: E402
 import speech  # noqa: E402
+import tasks  # noqa: E402
 import updater  # noqa: E402
 from changelog import ChangelogWindow  # noqa: E402
 from docview import MD_EXT, DocView, file_uri, pretty  # noqa: E402
@@ -66,6 +67,8 @@ notebook > header tab button { padding: 0; min-height: 20px; min-width: 20px; }
 .mdview-status label { font-size: 0.85em; }
 .mdview-live { background: alpha(@theme_selected_bg_color, 0.18); padding: 2px 6px 2px 0; }
 .mdview-live button { padding: 2px 8px; min-height: 22px; }
+stackswitcher.mdview-switcher > button.text-button { min-width: 0; padding-left: 6px; padding-right: 6px; }
+.mdview-task-done { text-decoration: line-through; opacity: 0.55; }
 .mdview-links-title { font-weight: bold; padding: 8px 10px 4px; }
 """
 
@@ -96,6 +99,7 @@ def gtk_theme_exists(name):
 # colunas das árvores
 ICON, NAME, PATH, IS_DIR = range(4)
 O_TITLE, O_ID = range(2)
+MAX_TASK_ROWS = 500
 
 
 class Viewer(Gtk.Window):
@@ -116,6 +120,10 @@ class Viewer(Gtk.Window):
         self.pre_focus = None
         self.index = None           # NoteIndex da pasta raiz
         self.links_gen = 0
+        self.tasks_gen = 0
+        self.tasks_shown = None     # o que está na lista: evita remontar sem mudança
+        self.tasks_kept = set()     # marcadas agora: continuam visíveis até sair da aba
+        self.tasks_timer = None
         self.updating = False
         self.reader = None          # leitura em voz alta em andamento: (DocView, speech.Reader)
         self.graph_window = None
@@ -137,6 +145,7 @@ class Viewer(Gtk.Window):
 
         self.connect("key-press-event", self.on_key)
         self.connect("delete-event", self.on_close)
+        self.connect("focus-in-event", lambda *_: self.schedule_tasks() and False)
 
         self.start(target)
 
@@ -192,6 +201,8 @@ class Viewer(Gtk.Window):
             "tab-files": lambda: self.show_sidebar_tab("files"),
             "tab-outline": lambda: self.show_sidebar_tab("outline"),
             "tab-links": lambda: self.show_sidebar_tab("links"),
+            "tab-tasks": lambda: self.show_sidebar_tab("tasks"),
+            "link-preview": lambda: self.set_link_preview(not self.cfg["link_preview"]),
             "zoom-in": lambda: self.set_zoom(self.cfg["zoom"] + 0.1),
             "zoom-out": lambda: self.set_zoom(self.cfg["zoom"] - 0.1),
             "zoom-reset": lambda: self.set_zoom(1.0),
@@ -232,6 +243,8 @@ class Viewer(Gtk.Window):
                                    lambda *_: self.set_git_marks(not self.cfg["git_marks"]))
         self.live_action = stateful("livemarks", None, GLib.Variant("b", self.cfg["live_marks"]),
                                     lambda *_: self.set_live_marks(not self.cfg["live_marks"]))
+        self.preview_action = stateful("linkpreview", None, GLib.Variant("b", self.cfg["link_preview"]),
+                                       lambda *_: self.set_link_preview(not self.cfg["link_preview"]))
         self.autoupdate_action = stateful("autoupdate", None, GLib.Variant("b", self.cfg["auto_update"]),
                                           lambda *_: self.set_auto_update(not self.cfg["auto_update"]))
 
@@ -366,6 +379,7 @@ class Viewer(Gtk.Window):
         view.append_section("Largura do texto", widths)
         live = Gio.Menu()
         live.append("Destacar mudanças ao vivo", "win.livemarks")
+        live.append("Prévia ao parar o mouse num link", "win.linkpreview")
         view.append_section(None, live)
         focus = Gio.Menu()
         cmd_item(focus, "focus", "Modo foco")
@@ -421,12 +435,28 @@ class Viewer(Gtk.Window):
         links_box.pack_start(self.links_title, False, False, 0)
         links_box.pack_start(links_sw, True, True, 0)
 
+        # ---- tarefas de todas as notas ----
+        self.tasks_title = Gtk.Label(xalign=0, wrap=True)
+        self.tasks_title.get_style_context().add_class("mdview-links-title")
+        self.tasks_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.tasks_list.connect("row-activated", self.on_task_row)
+        self.tasks_sw = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.tasks_sw.add(self.tasks_list)
+        done = Gtk.CheckButton(label="Mostrar concluídas", active=self.cfg["tasks_done"], margin=8)
+        done.connect("toggled", self.on_tasks_done)
+        tasks_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        tasks_box.pack_start(self.tasks_title, False, False, 0)
+        tasks_box.pack_start(self.tasks_sw, True, True, 0)
+        tasks_box.pack_start(done, False, False, 0)
+
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
         self.stack.add_titled(files_sw, "files", "Arquivos")
         self.stack.add_titled(out_sw, "outline", "Sumário")
         self.stack.add_titled(links_box, "links", "Links")
-        self.stack.connect("notify::visible-child-name", lambda *_: self.refresh_links())
+        self.stack.add_titled(tasks_box, "tasks", "Tarefas")
+        self.stack.connect("notify::visible-child-name", lambda *_: self.on_sidebar_tab())
         switcher = Gtk.StackSwitcher(stack=self.stack, halign=Gtk.Align.CENTER, margin=6)
+        switcher.get_style_context().add_class("mdview-switcher")
 
         self.sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.sidebar.pack_start(switcher, False, False, 0)
@@ -723,6 +753,7 @@ class Viewer(Gtk.Window):
             self.add_recent(doc.path)
         if changed and self.reader and self.reader[0] is doc:
             self.stop_read_aloud()
+        self.schedule_tasks()
         if doc is not self.active:
             return
         if changed and self.graph_window and doc.path:
@@ -751,7 +782,7 @@ class Viewer(Gtk.Window):
             else:
                 ctx.remove_class("mdview-inactive")
 
-    def open_file(self, path, where="here", find=None, source=None, anchor=None):
+    def open_file(self, path, where="here", find=None, source=None, anchor=None, line=None):
         """where: here (aba atual) | tab (nova aba) | side (do outro lado)."""
         path = os.path.abspath(path)
         if not os.path.isfile(path):
@@ -762,6 +793,9 @@ class Viewer(Gtk.Window):
             doc = base
             if doc is not self.active:
                 self.focus_doc(doc)
+            if line is not None and doc.path == path:
+                doc.goto_line(line)
+                return
         elif where == "side":
             nb = self.other_notebook(base)
             doc = self.find_doc(path, nb)
@@ -783,7 +817,7 @@ class Viewer(Gtk.Window):
                     doc.goto_heading(anchor)
                 return
             doc = self.new_tab(base.get_parent() if base else None)
-        doc.open(path, find=find, anchor=anchor)
+        doc.open(path, find=find, anchor=anchor, line=line)
 
     def go_history(self, delta):
         if self.active:
@@ -801,6 +835,7 @@ class Viewer(Gtk.Window):
         self.store.clear()
         self.populate(None, self.root)
         self.header.set_subtitle(pretty(self.root))
+        self.schedule_tasks()
         self.fav_action.set_state(GLib.Variant("b", self.root in self.cfg["favorites"]))
         if self.active and self.active.path:
             self.reveal(self.active.path)
@@ -842,6 +877,7 @@ class Viewer(Gtk.Window):
     def on_dir_changed(self, _mon, _file, _other, event):
         structural = (Gio.FileMonitorEvent.CREATED, Gio.FileMonitorEvent.DELETED, Gio.FileMonitorEvent.MOVED_IN,
                       Gio.FileMonitorEvent.MOVED_OUT, Gio.FileMonitorEvent.RENAMED)
+        self.schedule_tasks()
         if event in structural:
             if self.tree_refresh_id:
                 GLib.source_remove(self.tree_refresh_id)
@@ -1142,6 +1178,7 @@ class Viewer(Gtk.Window):
 
     def refresh(self):
         self.rebuild_tree()
+        self.schedule_tasks()
         if self.active:
             self.active.reload_keep_scroll()
 
@@ -1482,6 +1519,156 @@ class Viewer(Gtk.Window):
             self.links_list.add(row)
         self.links_list.show_all()
         return False
+
+    # ---------- painel de tarefas ----------
+    def on_sidebar_tab(self):
+        self.refresh_links()
+        self.tasks_kept.clear()
+        self.refresh_tasks()
+
+    def schedule_tasks(self):
+        if self.stack.get_visible_child_name() == "tasks" and not self.tasks_timer:
+            self.tasks_timer = GLib.timeout_add(250, self.refresh_tasks)
+        return False
+
+    def refresh_tasks(self):
+        """Relê as tarefas das notas em segundo plano, só com o painel visível."""
+        if self.tasks_timer:
+            GLib.source_remove(self.tasks_timer)
+            self.tasks_timer = None
+        self.tasks_gen += 1
+        if self.stack.get_visible_child_name() != "tasks" or not self.index:
+            return False
+        if self.tasks_shown is None:
+            self.tasks_title.set_text("Procurando…")
+        gen, index = self.tasks_gen, self.index
+
+        def work():
+            found = index.tasks(cancelled=lambda: gen != self.tasks_gen)
+            if found is not None:
+                GLib.idle_add(self.show_tasks, gen, index.root, found)
+
+        threading.Thread(target=work, daemon=True).start()
+        return False
+
+    def show_tasks(self, gen, root, found):
+        if gen != self.tasks_gen:
+            return False
+        n_open = sum(not done for _p, _n, done, _l in found)
+        files = len({p for p, _n, done, _l in found if not done})
+        self.tasks_title.set_text(
+            f"{n_open} tarefa{'s' if n_open != 1 else ''} aberta{'s' if n_open != 1 else ''} em {files} "
+            f"nota{'s' if files != 1 else ''}" if n_open else
+            "Nenhuma tarefa aberta nesta pasta" if found else 'Nenhuma tarefa "- [ ]" nas notas desta pasta')
+        rows = [t for t in found if not t[2] or self.cfg["tasks_done"] or (t[0], tasks.label(t[3])) in self.tasks_kept]
+        extra, rows = len(rows) - MAX_TASK_ROWS, rows[:MAX_TASK_ROWS]
+        if (root, rows, extra) == self.tasks_shown:
+            return False
+        same_root = self.tasks_shown and self.tasks_shown[0] == root
+        self.tasks_shown = (root, rows, extra)
+        scroll = self.tasks_sw.get_vadjustment().get_value() if same_root else 0
+        for child in self.tasks_list.get_children():
+            self.tasks_list.remove(child)
+        last = None
+        for p, line, done, raw in rows:
+            if p != last:
+                last = p
+                self.tasks_list.add(self.task_header(p, root))
+            self.tasks_list.add(self.task_row(p, line, done, raw))
+        if extra > 0:
+            row = Gtk.ListBoxRow(activatable=False)
+            row.add(Gtk.Label(label=f"e mais {extra} tarefas", xalign=0, margin=10))
+            self.tasks_list.add(row)
+        self.tasks_list.show_all()
+        GLib.idle_add(lambda: (self.tasks_sw.get_vadjustment().set_value(scroll), False)[1])
+        return False
+
+    def task_header(self, path, root):
+        row = Gtk.ListBoxRow(tooltip_text=pretty(path))
+        row.path, row.line = path, None
+        rel = os.path.splitext(os.path.relpath(path, root))[0]
+        label = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.START, margin_start=10, margin_end=10,
+                          margin_top=8, margin_bottom=2)
+        label.set_markup(f"<b>{GLib.markup_escape_text(rel)}</b>")
+        row.add(label)
+        return row
+
+    def task_row(self, path, line, done, raw):
+        row = Gtk.ListBoxRow()
+        row.path, row.line = path, line
+        box = Gtk.Box(spacing=6, margin_start=10, margin_end=10, margin_top=2, margin_bottom=2)
+        check = Gtk.CheckButton(active=done, valign=Gtk.Align.START)
+        label = Gtk.Label(label=tasks.label(raw), xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
+        if done:
+            label.get_style_context().add_class("mdview-task-done")
+        check.connect("toggled", lambda c: self.on_task_check(path, line, c.get_active(), raw))
+        box.pack_start(check, False, False, 0)
+        box.pack_start(label, True, True, 0)
+        row.add(box)
+        return row
+
+    def on_task_row(self, _lb, row):
+        if getattr(row, "path", None):
+            self.open_file(row.path, line=row.line)
+
+    def on_task_check(self, path, line, checked, raw):
+        self.tasks_kept.add((path, tasks.label(raw)))
+        if not self.toggle_task(path, line, checked, raw):
+            self.tasks_shown = None  # a caixa mudou na tela mas não no arquivo: remonta a lista
+        self.schedule_tasks()
+
+    def on_tasks_done(self, button):
+        self.cfg["tasks_done"] = button.get_active()
+        self.tasks_kept.clear()
+        self.refresh_tasks()
+
+    def toggle_task(self, path, line, checked, expected=None):
+        try:
+            old, new = tasks.toggle(path, line, checked, expected)
+        except (OSError, ValueError) as e:
+            self.flash(f"Não consegui salvar a tarefa: {e}")
+            return False
+        for d in self.docs():
+            if d.path == path:
+                d.task_saved(line, old, new)
+        return True
+
+    # ---------- criar nota pelo [[link]] vermelho ----------
+    def create_note(self, name, doc, where="here"):
+        """Cria a nota que o link cita (nunca sobrescreve), mostra aqui e abre no editor."""
+        source = doc.path or doc.snapshot["path"]
+        parts = [p.strip() for p in name.strip().strip("/").split("/")]
+        if any(not p or p.startswith(".") or not p.isprintable() for p in parts):
+            self.flash(f"Não dá para criar uma nota com o nome “{name}”", doc)
+            return
+        # [[pasta/nota]] conta a partir da raiz; [[nota]] nasce ao lado de quem cita
+        path = os.path.join(self.root if len(parts) > 1 else os.path.dirname(source), *parts)
+        if not path.lower().endswith(MD_EXT):
+            path += ".md"
+        title = os.path.splitext(parts[-1])[0] if parts[-1].lower().endswith(MD_EXT) else parts[-1]
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "x", encoding="utf-8") as f:
+                f.write(f"# {title}\n\n")
+        except FileExistsError:
+            pass  # criada por fora enquanto a página estava aberta: só abre
+        except OSError as e:
+            self.flash(f"Não consegui criar a nota: {e}", doc)
+            return
+        self.rebuild_tree()
+        self.open_file(path, where=where, source=doc)
+        for d in self.docs():
+            if d.path != path and "[[" in ((d.snapshot or {}).get("text") or d.text or ""):
+                d.reload_keep_scroll()  # o link deixa de ser vermelho
+        if self.editor_command():
+            self.open_in_editor(path)
+        self.flash(f"Nota criada: {pretty(path)}")
+
+    def set_link_preview(self, on):
+        self.cfg["link_preview"] = on
+        self.preview_action.set_state(GLib.Variant("b", on))
+        for d in self.docs():
+            d.reload_keep_scroll()
 
     def sync_scroll(self, doc, ratio):
         if not self.cfg["sync_scroll"] or not (self.right.get_visible() and self.right.get_n_pages()):

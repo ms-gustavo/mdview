@@ -10,7 +10,7 @@ import render
 
 # blocos que não dá para marcar palavra por palavra: entram ou saem inteiros
 ATOMIC = {"fence", "code_block", "table_open", "html_block", "math_block", "math_block_label", "hr", "raw",
-          "footnote_block_open"}
+          "footnote_block_open", "embed_block"}
 # início de linha que precisa ficar fora das marcas (lista, título, citação, tarefa)
 _PREFIX_RE = re.compile(r"^(\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?|#{1,6}\s+)?)")
 # tokens que não podem ser cortados ao meio: código, fórmula, links, wikilinks e tags HTML
