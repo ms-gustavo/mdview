@@ -19,6 +19,53 @@
     pre.appendChild(btn);
   });
 
+  // ---- onde a leitura está: linha do .md no topo da tela ----
+  let wanted = null, applied = 0, ready = false, posTimer = null;
+  const lineBlocks = [...document.querySelectorAll("[data-line]")]
+    .map((el) => ({ el, line: Number(el.dataset.line.split("-")[0]) }));
+  window.mdviewPos = () => {
+    if (!ready) return null;
+    if (wanted) return wanted;  // ainda no ponto restaurado
+    const y = Math.round(window.scrollY);
+    if (y <= 0) return { y: 0 };
+    let hit = null;
+    for (const b of lineBlocks) {
+      const r = b.el.getBoundingClientRect();
+      if (!r.height) continue;
+      if (r.top > 1) break;
+      hit = { line: b.line, off: -r.top / r.height, y };
+    }
+    return hit || { y };
+  };
+  const restorePos = () => {
+    if (!wanted) return;
+    let hit = null;
+    if (wanted.line !== undefined && wanted.line !== null) {
+      for (const b of lineBlocks) {
+        if (b.line <= wanted.line && (!hit || b.line >= hit.line) && b.el.getBoundingClientRect().height) hit = b;
+      }
+    }
+    if (hit) {
+      const r = hit.el.getBoundingClientRect();
+      window.scrollTo(0, window.scrollY + r.top + (hit.line === wanted.line ? (wanted.off || 0) * r.height : 0));
+    } else {
+      window.scrollTo(0, wanted.y || 0);
+    }
+    applied = window.scrollY;
+  };
+  const trackPos = () => {
+    if (wanted && Math.abs(window.scrollY - applied) > 2) wanted = null;  // o usuário rolou
+    if (!ready || posTimer) return;
+    posTimer = setTimeout(() => {
+      posTimer = null;
+      post({ type: "pos", page: cfg.page, pos: window.mdviewPos() });
+    }, 150);
+  };
+  if (!cfg.present) {
+    window.addEventListener("scroll", trackPos, { passive: true });
+    window.addEventListener("resize", restorePos);  // aba em segundo plano só ganha a largura certa ao aparecer
+  }
+
   // ---- fórmulas (KaTeX) ----
   if (window.katex) {
     document.querySelectorAll(".math").forEach((el) => {
@@ -33,7 +80,7 @@
     const dark = cfg.theme === "dark" ||
       (cfg.theme !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
     mermaid.initialize({ startOnLoad: false, theme: dark ? "dark" : "default", securityLevel: "strict" });
-    mermaid.run({ querySelector: "pre.mermaid" }).catch(() => {});
+    mermaid.run({ querySelector: "pre.mermaid" }).catch(() => {}).then(() => restorePos());
   }
 
   // ---- marcas do git: trechos alterados desde o último commit ----
@@ -59,6 +106,58 @@
     }
   }
 
+  // ---- mudanças feitas no arquivo com ele aberto ----
+  let liveStops = [], liveAt = 0;
+  const liveClasses = ["live-add", "live-mod", "live-del", "live-end", "live-at"];
+  const livePost = () => post({ type: "live", page: cfg.page, n: liveStops.length, at: liveAt });
+  if (Array.isArray(cfg.live) && cfg.live.length) {
+    const blocks = [...document.querySelectorAll("[data-line]")].map((el) => {
+      const [s, e] = el.dataset.line.split("-").map(Number);
+      return { el, s, e };
+    });
+    for (const [kind, s, e, removed] of cfg.live) {
+      let hits;
+      if (kind === "del") {
+        const next = blocks.filter((b) => b.s >= s).sort((a, b) => a.s - b.s)[0];
+        const target = next || blocks[blocks.length - 1];
+        hits = target ? [target] : [];
+        if (!next && target) target.el.classList.add("live-end");
+      } else {
+        hits = blocks.filter((b) => b.s < e && b.e > s);
+        hits = hits.filter((h) => !hits.some((o) => o !== h && h.el.contains(o.el)));
+      }
+      hits.forEach((h) => h.el.classList.add("live-" + kind));
+      if (hits.length) {
+        if (removed) hits[0].el.title = "Antes: " + removed;
+        liveStops.push(hits[0].el);
+      }
+    }
+    livePost();
+  }
+  window.mdviewLiveGo = (delta) => {
+    if (!liveStops.length) return;
+    // o primeiro pulo parte do que está na tela; os seguintes, da mudança atual
+    if (!liveAt) {
+      const i = liveStops.findIndex((el) => el.getBoundingClientRect().bottom > 0);
+      liveAt = delta > 0 ? (i < 0 ? 1 : i + 1) : (i < 0 ? liveStops.length : i || liveStops.length);
+    } else {
+      liveAt = (liveAt - 1 + delta + liveStops.length) % liveStops.length + 1;
+    }
+    document.querySelectorAll(".live-at").forEach((el) => el.classList.remove("live-at"));
+    const el = liveStops[liveAt - 1];
+    el.classList.add("live-at");
+    el.scrollIntoView({ block: el.offsetHeight > window.innerHeight * .8 ? "start" : "center" });
+    livePost();
+  };
+  window.mdviewLiveClear = () => {
+    document.querySelectorAll(".live-add, .live-mod, .live-del").forEach((el) => {
+      el.classList.remove(...liveClasses);
+      if (el.title.startsWith("Antes: ")) el.removeAttribute("title");
+    });
+    liveStops = [];
+    liveAt = 0;
+  };
+
   // ---- checklists: clicar salva no arquivo ----
   document.querySelectorAll("input.task-list-item-checkbox").forEach((box) => {
     const li = box.closest("li[data-line]");
@@ -70,6 +169,7 @@
   });
 
   // ---- tabelas: ordenar pelo título, filtrar e copiar CSV ----
+  const fold = (t) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   const cellText = (c) => c.innerText.trim();
   const sortValue = (t) => {
     const s = t.replace(/[R$€%\s]/g, "");
@@ -101,10 +201,10 @@
     wrap.insertBefore(tools, table);
     const rows = [...body.rows];
     filter.addEventListener("input", () => {
-      const q = filter.value.trim().toLowerCase();
+      const q = fold(filter.value.trim());
       let shown = 0;
       rows.forEach((r) => {
-        const ok = !q || r.innerText.toLowerCase().includes(q);
+        const ok = !q || fold(r.innerText).includes(q);
         r.style.display = ok ? "" : "none";
         shown += ok;
       });
@@ -365,7 +465,8 @@
   }
 
   window.addEventListener("load", () => {
-    if (cfg.scroll) window.scrollTo(0, cfg.scroll);
+    ready = true;
+    if (cfg.pos && !cfg.anchor) { wanted = cfg.pos; restorePos(); }
     if (cfg.anchor) window.mdviewGoto(cfg.anchor);
     spy();
   });

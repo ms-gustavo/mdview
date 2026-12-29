@@ -102,6 +102,13 @@ a.tag:hover { text-decoration: none; background: var(--border); }
 li.git-add::before, li.git-mod::before { left: -38px; }
 li.git-del::after { left: -42px; }
 
+/* ---- mudanças feitas com o arquivo aberto ---- */
+.live-add, .live-mod { --live: 46, 160, 67; background: rgba(var(--live), .14); box-shadow: 0 0 0 4px rgba(var(--live), .14); border-radius: 2px; }
+.live-mod { --live: 212, 160, 23; }
+.live-del { border-top: 2px dashed var(--caution); }
+.live-del.live-end { border-top: 0; border-bottom: 2px dashed var(--caution); }
+.live-at { outline: 2px solid var(--link); outline-offset: 2px; }
+
 /* ---- imagem ampliada ---- */
 img { cursor: zoom-in; }
 a img { cursor: pointer; }
@@ -191,6 +198,9 @@ del { background: rgba(248, 81, 73, .2); color: var(--muted); border-radius: 3px
   body { max-width: none; padding: 0; }
   pre .copy, .table-tools, .hl-pop { display: none; }
   .git-add::before, .git-mod::before, .git-del::after { display: none; }
+  .live-add, .live-mod { background: none; box-shadow: none; }
+  .live-del, .live-del.live-end { border: 0; }
+  .live-at { outline: 0; }
   pre, blockquote, table, img { break-inside: avoid; }
   h1, h2, h3 { break-after: avoid; }
 }

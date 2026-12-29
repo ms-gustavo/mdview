@@ -4,6 +4,8 @@ import threading
 
 from gi.repository import Gdk, GLib, Gtk, Pango
 
+from textfold import fold, nfc
+
 MAX_SHOWN = 200
 MAX_RESULTS = 300
 MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -11,8 +13,8 @@ MAX_FILE_BYTES = 2 * 1024 * 1024
 
 def fuzzy_score(query, text):
     """Subsequência: todas as letras da busca aparecem em ordem. Maior = melhor."""
-    q = query.lower().replace(" ", "")
-    s = text.lower()
+    q = fold(query).replace(" ", "")
+    s = fold(text)
     pos, prev, score = -1, -2, 0
     for ch in q:
         pos = s.find(ch, pos + 1)
@@ -170,7 +172,7 @@ class Palette(Gtk.Window):
         return False
 
     def content_worker(self, query, gen, files):
-        q = query.lower()
+        q = fold(query)
         results, nfiles = [], 0
         for p in files:
             if gen != self.generation:
@@ -181,8 +183,8 @@ class Palette(Gtk.Window):
                 with open(p, encoding="utf-8", errors="replace") as f:
                     hit = False
                     for n, line in enumerate(f, 1):
-                        if q in line.lower():
-                            results.append((p, n, line.strip()))
+                        if q in fold(line):
+                            results.append((p, n, nfc(line.strip())))
                             hit = True
                             if len(results) >= MAX_RESULTS:
                                 break
@@ -197,16 +199,17 @@ class Palette(Gtk.Window):
         if gen != self.generation:
             return False
         self.clear()
+        size = len(fold(query))
         for p, n, line in results:
-            i = line.lower().find(query.lower())
+            i = fold(line).find(fold(query))
             start = max(0, i - 60)
-            snippet = line[start:i + len(query) + 120]
+            snippet = line[start:i + size + 120]
             j = i - start
-            snip = (GLib.markup_escape_text(snippet[:j]) + "<b>" + GLib.markup_escape_text(snippet[j:j + len(query)])
-                    + "</b>" + GLib.markup_escape_text(snippet[j + len(query):]))
+            snip = (GLib.markup_escape_text(snippet[:j]) + "<b>" + GLib.markup_escape_text(snippet[j:j + size])
+                    + "</b>" + GLib.markup_escape_text(snippet[j + size:]))
             rel = os.path.relpath(p, self.root) if self.root else p
             title = f"{GLib.markup_escape_text(rel)} <span alpha='60%'>:{n}</span>"
-            self.add_row(Item(title, snip, (p, query), markup=True))
+            self.add_row(Item(title, snip, (p, line[i:i + size]), markup=True))
         extra = " (limite atingido)" if len(results) >= MAX_RESULTS else ""
         self.status.set_text(f"{len(results)} ocorrências em {nfiles} arquivos{extra}")
         self.select_first()

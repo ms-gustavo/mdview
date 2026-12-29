@@ -6,6 +6,7 @@ import time
 import urllib.parse
 
 import render
+from textfold import fold
 
 MAX_FILES = 20000
 MAX_WALK_SECONDS = 2.0
@@ -166,7 +167,7 @@ class NoteIndex:
     def query(self, text):
         """Filtra notas: 'tag:ct status:aberto -status:fechado #ideia texto'.
 
-        chave:valor compara com o front matter (contém, sem diferenciar maiúsculas), tag: e #tag olham as tags,
+        chave:valor compara com o front matter (contém, sem diferenciar maiúsculas nem acentos), tag: e #tag olham as tags,
         '-' na frente nega e o resto procura no nome do arquivo. Retorna [(arquivo, front matter)].
         """
         try:
@@ -178,16 +179,16 @@ class NoteIndex:
             neg = w.startswith("-") and len(w) > 1
             body = w[1:] if neg else w
             if body.startswith("#") and len(body) > 1:
-                conds.append((neg, "tag", body[1:].lower()))
+                conds.append((neg, "tag", fold(body[1:])))
             elif ":" in body and not body.startswith(":"):
                 k, _, v = body.partition(":")
-                conds.append((neg, k.lower(), v.lower()))
+                conds.append((neg, fold(k), fold(v)))
             else:
-                free.append(w.lower())
+                free.append(fold(w))
         out = []
         for p, data in self.meta().items():
-            lowered = {str(k).lower(): v for k, v in (data or {}).items()}
-            ok = all(f in os.path.relpath(p, self.root).lower() for f in free)
+            lowered = {fold(str(k)): v for k, v in (data or {}).items()}
+            ok = all(f in fold(os.path.relpath(p, self.root)) for f in free)
             for neg, key, val in conds:
                 if not ok:
                     break
@@ -263,7 +264,7 @@ class NoteIndex:
 def _matches(lowered, data, key, val):
     """Uma condição chave:valor do filtro."""
     if key in ("tag", "tags"):
-        tags = [t.lower() for t in render.tags_from_front_matter(data)]
+        tags = [fold(t) for t in render.tags_from_front_matter(data)]
         return any(val in t for t in tags) if val else bool(tags)
     if key not in lowered:
         return False
@@ -271,4 +272,4 @@ def _matches(lowered, data, key, val):
     if not val:
         return v not in (None, "", [], {})  # "status:" = tem o campo preenchido
     items = v if isinstance(v, (list, tuple)) else [v]
-    return any(val in str(x).lower() for x in items)
+    return any(val in fold(str(x)) for x in items)

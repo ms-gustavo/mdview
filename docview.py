@@ -9,8 +9,11 @@ import urllib.parse
 
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango, WebKit2
 
+import commands as cmds
 import gitinfo
 import highlights
+import livediff
+import positions
 import remote
 import render
 
@@ -198,6 +201,12 @@ class DocView(Gtk.Box):
         self.history, self.hidx = [], -1
         self.monitor = None
         self.pending_find = None
+        self.pos = None             # onde a leitura está: {"line", "off", "y"} (positions.py)
+        self.tab_pos = {}           # posição de cada arquivo do histórico desta aba
+        self.page_id = 0            # mensagens de posição de uma página anterior são ignoradas
+        self.text = None            # texto que está na tela
+        self.base_text = None       # texto da última vez que as mudanças foram vistas
+        self.reload_id = None
         self.headings = []
         self.info = {}
         self.tab_label = TabLabel(self)
@@ -239,6 +248,22 @@ class DocView(Gtk.Box):
         self.findbar.connect_entry(self.find_entry)
         self.findbar.connect("notify::search-mode-enabled", self.on_findbar_toggled)
 
+        # ---- mudanças feitas no arquivo com ele aberto ----
+        self.live_label = Gtk.Label(xalign=0, margin_start=12, ellipsize=Pango.EllipsizeMode.END)
+        self.livebar = Gtk.Box(spacing=4, no_show_all=True)
+        self.livebar.get_style_context().add_class("mdview-live")
+        self.livebar.pack_start(self.live_label, True, True, 0)
+        for text, icon, cid, cb in ((None, "go-up-symbolic", "live-prev", lambda *_: self.live_go(-1)),
+                                    (None, "go-down-symbolic", "live-next", lambda *_: self.live_go(1)),
+                                    ("Marcar como visto", None, "live-seen", lambda *_: self.live_seen())):
+            b = Gtk.Button(relief=Gtk.ReliefStyle.NONE, focus_on_click=False,
+                           tooltip_text=f"{cmds.title(cid)} ({cmds.label(cid)})")
+            b.add(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.BUTTON) if icon else Gtk.Label(label=text))
+            b.connect("clicked", cb)
+            b.show_all()
+            self.livebar.pack_start(b, False, False, 0)
+        self.live_label.show()
+
         # ---- barra de status ----
         self.status = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, margin_start=12, margin_end=12,
                                 margin_top=3, margin_bottom=3)
@@ -249,6 +274,7 @@ class DocView(Gtk.Box):
 
         self.pack_start(self.findbar, False, False, 0)
         self.pack_start(self.web, True, True, 0)
+        self.pack_start(self.livebar, False, False, 0)
         self.pack_start(Gtk.Separator(), False, False, 0)
         self.pack_start(self.statusbar, False, False, 0)
         self.show_all()
@@ -259,14 +285,32 @@ class DocView(Gtk.Box):
     # =====================================================================
     # conteúdo
     # =====================================================================
-    def page(self, doc, scroll=0, anchor=None, git=None, marks=None):
-        state = {"scroll": scroll, "anchor": anchor, "git": git or [], "readonly": not self.path}
+    def page(self, doc, pos=None, anchor=None, git=None, marks=None, live=None):
+        self.page_id += 1
+        self.pos = pos
+        if not live:
+            self.livebar.hide()
+        state = {"page": self.page_id, "pos": pos, "anchor": anchor, "git": git or [], "live": live or [],
+                 "readonly": not self.path}
         if marks is not None:
             state["highlights"] = marks
         cfg = self.app.cfg
         return build_page(doc["body"], cfg["theme"], state, doc["math"], doc["mermaid"], width=cfg["text_width"])
 
+    def leave(self):
+        """Guarda onde a leitura parou antes de trocar de arquivo ou fechar."""
+        if self.path:
+            self.tab_pos[self.path] = self.pos
+            positions.remember(self.path, self.pos)
+        if self.reload_id:
+            GLib.source_remove(self.reload_id)
+            self.reload_id = None
+
     def show_empty(self, msg=EMPTY_MSG):
+        self.leave()
+        self.livebar.hide()
+        self.page_id += 1
+        self.pos = None
         self.path = None
         self.snapshot = None
         self.headings = []
@@ -279,19 +323,30 @@ class DocView(Gtk.Box):
         self.update_status()
         self.app.doc_changed(self, False)
 
-    def open(self, path, push=True, scroll=0, find=None, anchor=None):
+    def open(self, path, push=True, pos=None, find=None, anchor=None):
+        """Sem pos, find ou anchor, abre onde a leitura parou."""
         path = os.path.abspath(path)
         if not os.path.isfile(path):
             self.app.toast(f"Arquivo não encontrado: {pretty(path)}")
             return
+        changed = path != self.path or self.snapshot is not None
+        if changed:
+            self.leave()
+        if pos is None and not find and not anchor:
+            pos = (self.tab_pos.get(path) or positions.get(path)) if changed else self.pos
+        text = ""
         try:
-            doc = render.render(path, self.app.resolve_wikilink)
+            text, truncated = render.read_text(path)
+            doc = render.render_text(text, path, self.app.resolve_wikilink, truncated)
         except Exception as e:  # noqa: BLE001 — qualquer erro vira mensagem na página
             doc = {"body": f"<p class='truncated'>Erro ao ler o arquivo: {html.escape(str(e))}</p>",
                    "headings": [], "math": False, "mermaid": False, "words": 0, "minutes": 0, "tags": []}
 
-        changed = path != self.path or self.snapshot is not None
         self.path = path
+        self.text = text
+        if changed or not self.app.cfg["live_marks"]:
+            self.base_text = text
+        live = livediff.changes(self.base_text, text) if self.base_text != text else []
         self.snapshot = None
         self.pending_find = find
         self.headings = doc["headings"]
@@ -299,7 +354,7 @@ class DocView(Gtk.Box):
         self.info = {"words": doc["words"], "minutes": doc["minutes"], "git": git}
         self.tab_label.set_text(os.path.basename(path), pretty(path))
         marks = highlights.for_file(path)
-        self.guard.load(self.page(doc, scroll, anchor, git, marks), file_uri(os.path.dirname(path)) + "/")
+        self.guard.load(self.page(doc, pos, anchor, git, marks, live), file_uri(os.path.dirname(path)) + "/")
         if changed:
             if push:
                 self.push_history(path)
@@ -307,16 +362,16 @@ class DocView(Gtk.Box):
         self.update_status()
         self.app.doc_changed(self, changed)
 
-    def open_snapshot(self, path, text, commit, date, subject, scroll=0):
+    def open_snapshot(self, path, text, commit, date, subject):
         """Mostra uma versão antiga do arquivo (somente leitura, sem monitor)."""
         name = os.path.basename(path)
         self.show_virtual({
             "kind": "git", "path": path, "text": text, "commit": commit,
             "label": f"{name} @ {commit[:7]}", "tooltip": f"{pretty(path)}\n{commit[:7]} · {date} · {subject}",
             "status": f"Versão de {date} ({commit[:7]}): {subject}  ·  somente leitura",
-        }, scroll)
+        })
 
-    def open_diff(self, path, old_text, new_text, commit, date, subject, scroll=0):
+    def open_diff(self, path, old_text, new_text, commit, date, subject):
         """O arquivo atual com o que mudou desde uma versão do git marcado no texto."""
         import mddiff
         text, st = mddiff.diff_markdown(old_text, new_text)
@@ -327,17 +382,18 @@ class DocView(Gtk.Box):
             "kind": "diff", "path": path, "text": text, "commit": commit,
             "label": f"{name} Δ {commit[:7]}", "tooltip": f"{pretty(path)}\nMudanças desde {commit[:7]} · {date} · {subject}",
             "status": f"Mudanças desde {commit[:7]} ({date}): {resumo}  ·  verde entrou, vermelho saiu",
-        }, scroll)
+        })
 
-    def open_remote(self, url, text, cache_path, scroll=0):
+    def open_remote(self, url, text, cache_path):
         """Markdown baixado de uma URL (somente leitura)."""
         self.show_virtual({
             "kind": "remote", "path": cache_path, "text": text, "url": url, "commit": "",
             "label": os.path.basename(cache_path), "tooltip": remote.web_url(url),
             "status": f"{remote.web_url(url)}  ·  somente leitura",
-        }, scroll)
+        })
 
-    def show_virtual(self, snap, scroll=0):
+    def show_virtual(self, snap, pos=None):
+        self.leave()
         is_remote = snap["kind"] == "remote"
         doc = render.render_text(snap["text"], None if is_remote else snap["path"],
                                  None if is_remote else self.app.resolve_wikilink)
@@ -351,7 +407,7 @@ class DocView(Gtk.Box):
             self.monitor.cancel()
             self.monitor = None
         self.tab_label.set_text(snap["label"], snap["tooltip"], snapshot=True)
-        self.guard.load(self.page(doc, scroll), file_uri(os.path.dirname(snap["path"])) + "/")
+        self.guard.load(self.page(doc, pos), file_uri(os.path.dirname(snap["path"])) + "/")
         self.update_status()
         self.app.doc_changed(self, True)
 
@@ -377,8 +433,14 @@ class DocView(Gtk.Box):
         self.monitor.connect("changed", self.on_file_changed)
 
     def on_file_changed(self, _mon, _file, _other, event):
-        if event in (Gio.FileMonitorEvent.CHANGES_DONE_HINT, Gio.FileMonitorEvent.CREATED):
+        if event in (Gio.FileMonitorEvent.CHANGES_DONE_HINT, Gio.FileMonitorEvent.CREATED) and not self.reload_id:
+            self.reload_id = GLib.timeout_add(120, self.on_file_settled)  # uma gravação gera vários eventos
+
+    def on_file_settled(self):
+        self.reload_id = None
+        if self.path and os.path.isfile(self.path):
             self.reload_keep_scroll()
+        return False
 
     def reload_keep_scroll(self):
         if not self.path and not self.snapshot:
@@ -387,16 +449,47 @@ class DocView(Gtk.Box):
         path, snap = self.path, self.snapshot
 
         def done(web, result):
+            pos = None
             try:
-                y = int(web.evaluate_javascript_finish(result).to_double())
+                pos = json.loads(web.evaluate_javascript_finish(result).to_string())
             except Exception:  # noqa: BLE001
-                y = 0
+                pass
+            pos = pos or self.pos or {"y": 0}  # página ainda carregando: vale a última posição conhecida
             if snap and self.snapshot is snap:
-                self.show_virtual(snap, y)
-            elif path and self.path == path:
-                self.open(path, push=False, scroll=y)
+                self.show_virtual(snap, pos)
+            elif path and self.path == path and os.path.isfile(path):
+                self.open(path, push=False, pos=self.moved(path, pos))
 
-        self.web.evaluate_javascript("window.scrollY", -1, None, None, None, done)
+        self.web.evaluate_javascript("JSON.stringify(window.mdviewPos ? window.mdviewPos() : null)",
+                                     -1, None, None, None, done)
+
+    def moved(self, path, pos):
+        """A mesma posição no arquivo de agora: se entraram linhas acima, a leitura não sai do lugar."""
+        if pos.get("line") is None or self.text is None:
+            return pos
+        try:
+            new = render.read_text(path)[0]
+        except OSError:
+            return pos
+        return pos if new == self.text else dict(pos, line=livediff.map_line(self.text, new, pos["line"]))
+
+    # ---------- mudanças ao vivo ----------
+    def live_count(self, n, at=0):
+        self.livebar.set_visible(bool(n))
+        if n:
+            text = f"{n} trecho{'s' if n > 1 else ''} mud{'aram' if n > 1 else 'ou'} neste arquivo"
+            self.live_label.set_text(text + (f"  ·  {at} de {n}" if at else ""))
+
+    def live_go(self, delta):
+        if self.livebar.get_visible():
+            self.run_js(f"window.mdviewLiveGo({int(delta)})")
+        else:
+            self.app.flash("Nenhuma mudança nova neste arquivo", self)
+
+    def live_seen(self):
+        self.base_text = self.text
+        self.livebar.hide()
+        self.run_js("window.mdviewLiveClear && window.mdviewLiveClear()")
 
     def on_load_changed(self, _web, event):
         if event == WebKit2.LoadEvent.FINISHED and self.pending_find:
@@ -433,6 +526,10 @@ class DocView(Gtk.Box):
             highlights.remove(self.path, msg.get("id", ""))
         elif kind == "spy" and self.app.active is self:
             self.app.outline_spy(msg.get("id"))
+        elif kind == "pos" and msg.get("page") == self.page_id:
+            self.pos = msg.get("pos")
+        elif kind == "live" and msg.get("page") == self.page_id:
+            self.live_count(msg.get("n", 0), msg.get("at", 0))
         elif kind == "scroll":
             self.app.sync_scroll(self, msg.get("ratio", 0))
 
@@ -451,6 +548,8 @@ class DocView(Gtk.Box):
             lines[line] = m.group(1) + ("x" if checked else " ") + m.group(3) + lines[line][m.end():]
             with open(self.path, "w", encoding="utf-8", newline="") as f:
                 f.write("".join(lines))
+            if self.base_text is not None:  # foi o próprio usuário: não conta como mudança ao vivo
+                self.base_text = livediff.with_task(self.base_text, self.text, line, lines[line])
         except (OSError, ValueError, UnicodeDecodeError) as e:
             self.app.flash(f"Não consegui salvar a tarefa: {e}", self)
             self.reload_keep_scroll()
@@ -459,6 +558,7 @@ class DocView(Gtk.Box):
         self.web.set_zoom_level(level)
 
     def cleanup(self):
+        self.leave()
         if self.monitor:
             self.monitor.cancel()
             self.monitor = None
@@ -477,6 +577,7 @@ class DocView(Gtk.Box):
           root.querySelectorAll('.speaking').forEach(e => e.classList.remove('speaking'));
           root.querySelectorAll('[data-line]').forEach(e => e.removeAttribute('data-line'));
           root.querySelectorAll('.git-add, .git-mod, .git-del').forEach(e => e.classList.remove('git-add', 'git-mod', 'git-del'));
+          root.querySelectorAll('.live-add, .live-mod, .live-del').forEach(e => { e.classList.remove('live-add', 'live-mod', 'live-del', 'live-at'); e.removeAttribute('title'); });
           return '<!doctype html>\\n' + root.outerHTML;
         })()"""
 

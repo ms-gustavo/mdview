@@ -64,6 +64,8 @@ notebook.mdview-inactive > header tab:checked { box-shadow: none; }
 notebook > header tab { padding: 2px 4px 2px 10px; }
 notebook > header tab button { padding: 0; min-height: 20px; min-width: 20px; }
 .mdview-status label { font-size: 0.85em; }
+.mdview-live { background: alpha(@theme_selected_bg_color, 0.18); padding: 2px 6px 2px 0; }
+.mdview-live button { padding: 2px 8px; min-height: 22px; }
 .mdview-links-title { font-weight: bold; padding: 8px 10px 4px; }
 """
 
@@ -180,6 +182,10 @@ class Viewer(Gtk.Window):
             "prev-tab": lambda: self.cycle_tab(-1),
             "split": self.toggle_split,
             "sync-scroll": lambda: self.set_sync(not self.cfg["sync_scroll"]),
+            "live-next": lambda: self.active and self.active.live_go(1),
+            "live-prev": lambda: self.active and self.active.live_go(-1),
+            "live-seen": lambda: self.active and self.active.live_seen(),
+            "live-marks": lambda: self.set_live_marks(not self.cfg["live_marks"]),
             "git-marks": lambda: self.set_git_marks(not self.cfg["git_marks"]),
             "git-history": self.git_history,
             "sidebar": lambda: self.btn_side.set_active(not self.btn_side.get_active()),
@@ -224,6 +230,8 @@ class Viewer(Gtk.Window):
                                     lambda *_: self.set_sync(not self.cfg["sync_scroll"]))
         self.git_action = stateful("gitmarks", None, GLib.Variant("b", self.cfg["git_marks"]),
                                    lambda *_: self.set_git_marks(not self.cfg["git_marks"]))
+        self.live_action = stateful("livemarks", None, GLib.Variant("b", self.cfg["live_marks"]),
+                                    lambda *_: self.set_live_marks(not self.cfg["live_marks"]))
         self.autoupdate_action = stateful("autoupdate", None, GLib.Variant("b", self.cfg["auto_update"]),
                                           lambda *_: self.set_auto_update(not self.cfg["auto_update"]))
 
@@ -356,6 +364,9 @@ class Viewer(Gtk.Window):
         for label, val in (("Estreita", "narrow"), ("Normal", "normal"), ("Larga", "wide"), ("Tela toda", "full")):
             radio(widths, "win.width", label, val)
         view.append_section("Largura do texto", widths)
+        live = Gio.Menu()
+        live.append("Destacar mudanças ao vivo", "win.livemarks")
+        view.append_section(None, live)
         focus = Gio.Menu()
         cmd_item(focus, "focus", "Modo foco")
         view.append_section(None, focus)
@@ -530,12 +541,13 @@ class Viewer(Gtk.Window):
 
         self.restoring = True
         self.set_root(root)
+        spots = tabs.get("pos") or {}  # o mesmo arquivo pode estar dos dois lados, cada um num ponto
         for p in left:
-            self.new_tab(self.left).open(p)
+            self.new_tab(self.left).open(p, pos=(spots.get("left") or {}).get(p))
         if not left:
             self.new_tab(self.left).show_empty()
         for p in right:
-            self.new_tab(self.right).open(p)
+            self.new_tab(self.right).open(p, pos=(spots.get("right") or {}).get(p))
         self.restoring = False
 
         def finish():
@@ -562,6 +574,8 @@ class Viewer(Gtk.Window):
         split = self.right.get_visible() and self.right.get_n_pages() > 0
         active_nb = self.active.get_parent() if self.active else self.left
         return {
+            "pos": {side: {d.path: d.pos for d in self.docs(nb) if d.path and d.pos}
+                    for side, nb in (("left", self.left), ("right", self.right))},
             "left": paths(self.left),
             "right": paths(self.right) if split else [],
             "left_index": self.left.get_current_page(),
@@ -662,7 +676,7 @@ class Viewer(Gtk.Window):
         src = self.active
         doc = self.new_tab(self.right)
         if src and src.path:
-            doc.open(src.path)
+            doc.open(src.path, pos=src.pos)
         else:
             doc.show_empty()
 
@@ -1490,6 +1504,14 @@ class Viewer(Gtk.Window):
         self.git_action.set_state(GLib.Variant("b", on))
         for d in self.docs():
             d.reload_keep_scroll()
+
+    def set_live_marks(self, on):
+        self.cfg["live_marks"] = on
+        self.live_action.set_state(GLib.Variant("b", on))
+        if not on:
+            for d in self.docs():
+                d.live_seen()
+        self.flash("Mudanças ao vivo destacadas" if on else "Mudanças ao vivo sem destaque")
 
     def set_text_width(self, width):
         self.cfg["text_width"] = width

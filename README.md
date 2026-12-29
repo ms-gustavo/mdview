@@ -66,6 +66,12 @@ para as duas não sobrescreverem a configuração uma da outra).
 - **Destaques pessoais:** selecione um trecho e clique em **Destacar**. Ele fica guardado no mdview
   (`~/.local/share/mdview/highlights.json`), o `.md` não muda. Clique no destaque para remover;
   `Ctrl+Shift+M` lista os destaques de todas as notas
+- **Continua de onde parou:** reabrir o app, voltar a uma nota ou usar **Voltar** abre no ponto em que a leitura
+  estava. Fica em `~/.local/share/mdview/positions.json` (as 500 notas mais recentes)
+- **Mudanças ao vivo:** quando um editor ou uma IA altera o arquivo aberto, o que entrou fica em verde, o que foi
+  alterado em amarelo e uma linha tracejada marca onde algo saiu (passe o mouse para ver o texto de antes).
+  `F8` / `Shift+F8` pulam entre as mudanças e `Ctrl+F8` marca como vistas. Não precisa de git.
+  Liga/desliga em Menu → Visual
 - **Ler em voz alta** (`Ctrl+Shift+R`, de novo para parar): lê a partir da seleção ou do que está na tela,
   marcando o parágrafo atual. Usa a voz do Ubuntu (`speech-dispatcher`); idioma e velocidade em
   `speech_language` e `speech_rate` no `config.json`
@@ -84,6 +90,8 @@ para as duas não sobrescreverem a configuração uma da outra).
 - **Filtrar notas** (`Ctrl+Shift+L`) pelo front matter: `tag:ct status:aberto`, `#ideia`, `-status:fechado`
   (o `-` exclui), `prazo:2026` ou um pedaço do nome do arquivo. Clicar numa tag abre esse filtro
 - **Links quebrados** (Menu): lista os `[[wikilinks]]`, links e imagens que apontam para algo que não existe
+
+As buscas ignoram acentos e maiúsculas: `acao` encontra "Ação".
 
 ## Abas e lado a lado
 
@@ -123,6 +131,7 @@ para as duas não sobrescreverem a configuração uma da outra).
 | `Ctrl+\` | Lado a lado |
 | `Alt+←` / `Alt+→` / `Alt+↑` | Voltar / avançar / subir pasta |
 | `Ctrl+B`, `Ctrl+1/2/3` | Barra lateral; abas Arquivos / Sumário / Links |
+| `F8` / `Shift+F8` / `Ctrl+F8` | Próxima mudança ao vivo / anterior / marcar como vistas |
 | `Ctrl+E` | Abrir no editor |
 | `Ctrl+Shift+L` / `Ctrl+Shift+G` | Filtrar notas / grafo das notas |
 | `Ctrl+Shift+D` / `Ctrl+Shift+H` | Comparar com uma versão do git / abrir versão antiga |
@@ -152,6 +161,9 @@ Erros ficam em `~/.cache/mdview.log` quando o app é aberto fora do terminal.
 | `gitinfo.py` | Mudanças desde o último commit, histórico e versões antigas |
 | `mddiff.py` | Diff entre duas versões marcado no próprio Markdown |
 | `graph.py`, `assets/graph.js` | Janela do grafo das notas |
+| `livediff.py` | O que mudou no arquivo enquanto ele está aberto |
+| `positions.py` | Onde a leitura de cada nota parou |
+| `textfold.py` | Busca sem acento |
 | `highlights.py` | Destaques pessoais (fora do `.md`) |
 | `speech.py` | Ler em voz alta (spd-say) |
 | `remote.py` | Abrir `.md` de uma URL (GitHub) |
