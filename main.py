@@ -33,6 +33,7 @@ import gitinfo  # noqa: E402
 import highlights  # noqa: E402
 import remote  # noqa: E402
 import speech  # noqa: E402
+import voice  # noqa: E402
 import tasks  # noqa: E402
 import updater  # noqa: E402
 from changelog import ChangelogWindow  # noqa: E402
@@ -126,6 +127,7 @@ class Viewer(Gtk.Window):
         self.tasks_timer = None
         self.updating = False
         self.reader = None          # leitura em voz alta em andamento: (DocView, speech.Reader)
+        self.voice_installer = None  # download da voz Faber em andamento
         self.graph_window = None
 
         provider = Gtk.CssProvider()
@@ -168,6 +170,8 @@ class Viewer(Gtk.Window):
             "broken-links": self.broken_links,
             "open-url": self.ask_url,
             "read-aloud": self.toggle_read_aloud,
+            "voice-faber": lambda: self.set_voice("faber"),
+            "voice-system": lambda: self.set_voice("system"),
             "highlights": self.palette_highlights,
             "git-compare": self.git_compare,
             "changelog": self.show_changelog,
@@ -245,6 +249,8 @@ class Viewer(Gtk.Window):
                                     lambda *_: self.set_live_marks(not self.cfg["live_marks"]))
         self.preview_action = stateful("linkpreview", None, GLib.Variant("b", self.cfg["link_preview"]),
                                        lambda *_: self.set_link_preview(not self.cfg["link_preview"]))
+        self.voice_action = stateful("voice", "s", GLib.Variant("s", self.cfg["speech_voice"] or "system"),
+                                     lambda a, v: self.set_voice(v.get_string()))
         self.autoupdate_action = stateful("autoupdate", None, GLib.Variant("b", self.cfg["auto_update"]),
                                           lambda *_: self.set_auto_update(not self.cfg["auto_update"]))
 
@@ -360,6 +366,10 @@ class Viewer(Gtk.Window):
         cmd_item(sec, "html")
         cmd_item(sec, "present", "Apresentar como slides")
         cmd_item(sec, "read-aloud", "Ler em voz alta")
+        voices = Gio.Menu()
+        radio(voices, "win.voice", "Faber (neural)", "faber")
+        radio(voices, "win.voice", "A do Ubuntu", "system")
+        sec.append_submenu("Voz da leitura", voices)
         menu.append_section(None, sec)
 
         sec = Gio.Menu()
@@ -1404,7 +1414,10 @@ class Viewer(Gtk.Window):
         doc = self.active
         if not doc or not (doc.path or doc.snapshot):
             return
-        if not speech.available():
+        faber = self.cfg["speech_voice"] != "system" and voice.installed()
+        if not faber and self.cfg["speech_voice"] != "system" and not self.voice_installer and self.offer_voice():
+            return
+        if not faber and not speech.available():
             self.toast("Para ler em voz alta, instale o leitor de voz do Ubuntu:\n\nsudo apt install speech-dispatcher")
             return
 
@@ -1423,7 +1436,11 @@ class Viewer(Gtk.Window):
             def on_done():
                 GLib.idle_add(self.read_aloud_finished, reader)
 
-            reader = speech.Reader(texts, on_block, on_done, self.cfg["speech_language"], self.cfg["speech_rate"])
+            args = (texts, on_block, on_done, self.cfg["speech_language"], self.cfg["speech_rate"])
+            if faber:
+                reader = speech.FaberReader(*args, on_fallback=lambda: GLib.idle_add(self.voice_failed))
+            else:
+                reader = speech.Reader(*args)
             self.reader = (doc, reader)
             reader.start()
             self.flash("Lendo em voz alta — Ctrl+Shift+R para parar", doc)
@@ -1445,6 +1462,65 @@ class Viewer(Gtk.Window):
             self.reader = None
             if doc in self.docs():
                 doc.run_js("window.mdviewSpeakAt && window.mdviewSpeakAt(null)")
+        return False
+
+    def set_voice(self, name):
+        if name == "faber" and not voice.installed():
+            self.offer_voice()
+            return
+        self.cfg["speech_voice"] = name
+        self.voice_action.set_state(GLib.Variant("s", name))
+        config.save(self.cfg)
+        self.flash("Voz da leitura: " + ("Faber" if name == "faber" else "a do Ubuntu"))
+
+    def offer_voice(self):
+        """Pergunta se baixa a voz Faber. True se o download começou (ou já estava em andamento)."""
+        if self.voice_installer:
+            self.flash("A voz Faber ainda está baixando")
+            return True
+        missing = voice.missing_packages()
+        dlg = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
+                                buttons=Gtk.ButtonsType.NONE, text="Usar a voz neural Faber na leitura?")
+        if missing:
+            dlg.format_secondary_text("Antes, instale pelo terminal e tente de novo:\n\nsudo apt install "
+                                      + " ".join(missing))
+            dlg.add_buttons("Fechar", Gtk.ResponseType.CANCEL)
+        else:
+            dlg.format_secondary_text(
+                f"Ela é bem menos robótica que a do Ubuntu. O download tem cerca de {voice.DOWNLOAD_MB} MB "
+                "(do PyPI e do Hugging Face) e acontece uma vez só; depois a leitura funciona sem internet.")
+            dlg.add_buttons("Ficar com a do Ubuntu", Gtk.ResponseType.NO, "Baixar", Gtk.ResponseType.YES)
+            dlg.set_default_response(Gtk.ResponseType.YES)
+        answer = dlg.run()
+        dlg.destroy()
+        if answer == Gtk.ResponseType.NO:
+            self.set_voice("system")
+        if answer != Gtk.ResponseType.YES:
+            return False
+        self.voice_installer = voice.Installer(lambda t: GLib.idle_add(self.voice_progress, t),
+                                               lambda err: GLib.idle_add(self.voice_installed, err))
+        self.show_infobar("Baixando a voz Faber…")
+        self.voice_installer.start()
+        return True
+
+    def voice_progress(self, text):
+        # só atualiza a própria mensagem: a barra pode ter sido fechada ou estar com outro aviso
+        if self.infobar_label.get_text().startswith("Baixando a voz Faber"):
+            self.infobar_label.set_text(f"Baixando a voz Faber… {text}")
+        return False
+
+    def voice_installed(self, error):
+        self.voice_installer = None
+        if error:
+            self.show_infobar(f"Não consegui baixar a voz Faber: {error}", Gtk.MessageType.WARNING)
+        else:
+            self.set_voice("faber")
+            self.show_infobar(f"Voz Faber pronta. {cmds.label('read-aloud')} começa a leitura.")
+        return False
+
+    def voice_failed(self):
+        self.show_infobar("A voz Faber não funcionou agora" + (", então a leitura seguiu com a voz do Ubuntu."
+                          if speech.available() else "."), Gtk.MessageType.WARNING)
         return False
 
     # ---------- novidades ----------
@@ -1836,6 +1912,9 @@ class Viewer(Gtk.Window):
 
     def restart(self):
         """Reabre o app com a versão nova, restaurando abas e pastas."""
+        self.stop_read_aloud()
+        if self.voice_installer:
+            self.voice_installer.cancel()
         self.save_state()
         for d in self.docs():
             d.cleanup()
@@ -1879,6 +1958,8 @@ class Viewer(Gtk.Window):
 
     def on_close(self, *_):
         self.stop_read_aloud()
+        if self.voice_installer:
+            self.voice_installer.cancel()
         self.save_state()
         for d in self.docs():
             d.cleanup()

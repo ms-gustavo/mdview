@@ -10,3 +10,5 @@ python3-pygments
 python3-yaml
 git
 speech-dispatcher
+python3-venv
+pulseaudio-utils

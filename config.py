@@ -27,6 +27,7 @@ DEFAULTS = {
     "tasks_done": False,      # painel de tarefas: mostrar também as concluídas
     "auto_update": True,      # buscar e aplicar atualizações da main
     "seen_version": None,     # último commit cujas novidades foram mostradas
+    "speech_voice": "",       # faber | system; vazio = ainda não escolheu
     "speech_language": "pt-BR",
     "speech_rate": 0,         # -100 a 100
 }

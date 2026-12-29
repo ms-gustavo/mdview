@@ -73,8 +73,10 @@ para as duas não sobrescreverem a configuração uma da outra).
   `F8` / `Shift+F8` pulam entre as mudanças e `Ctrl+F8` marca como vistas. Não precisa de git.
   Liga/desliga em Menu → Visual
 - **Ler em voz alta** (`Ctrl+Shift+R`, de novo para parar): lê a partir da seleção ou do que está na tela,
-  marcando o parágrafo atual. Usa a voz do Ubuntu (`speech-dispatcher`); idioma e velocidade em
-  `speech_language` e `speech_rate` no `config.json`
+  marcando o parágrafo atual. Na primeira vez oferece a voz neural **Faber** (Piper), que baixa cerca de 140 MB
+  para `~/.local/share/mdview-voz` e depois funciona sem internet. Sem ela, usa a voz do Ubuntu
+  (`speech-dispatcher`). Para trocar: Menu → Voz da leitura. Velocidade em `speech_rate` (-100 a 100) e idioma da
+  voz do Ubuntu em `speech_language`, no `config.json`
 - **Abrir de uma URL** (`Ctrl+L`): link de um `.md` no GitHub, de um repositório (abre o README) ou de qualquer
   `.md` na web. Imagens e links relativos funcionam, e links para outros `.md` abrem no próprio mdview.
   Repositório privado não funciona por aqui
@@ -173,7 +175,8 @@ Erros ficam em `~/.cache/mdview.log` quando o app é aberto fora do terminal.
 | `positions.py` | Onde a leitura de cada nota parou |
 | `textfold.py` | Busca sem acento |
 | `highlights.py` | Destaques pessoais (fora do `.md`) |
-| `speech.py` | Ler em voz alta (spd-say) |
+| `speech.py` | Ler em voz alta (voz do Ubuntu ou Faber) |
+| `voice.py`, `voice_worker.py` | Voz neural Faber: download e geração da fala com o Piper |
 | `remote.py` | Abrir `.md` de uma URL (GitHub) |
 | `changelog.py` | Janela Novidades, a partir dos commits |
 | `commands.py` | Tabela única de comandos e atalhos (teclado, paleta e janela de atalhos) |

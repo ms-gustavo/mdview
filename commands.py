@@ -38,6 +38,8 @@ COMMANDS = [
     ("Documento", "html", "Exportar HTML…", []),
     ("Documento", "present", "Apresentar como slides (divididos por ---)", ["<Ctrl><Shift>a"]),
     ("Documento", "read-aloud", "Ler em voz alta (de novo para parar)", ["<Ctrl><Shift>r"]),
+    ("Documento", "voice-faber", "Voz da leitura: Faber (neural)", []),
+    ("Documento", "voice-system", "Voz da leitura: a do Ubuntu", []),
     ("Documento", "highlights", "Meus destaques (todas as notas)", ["<Ctrl><Shift>m"]),
 
     ("Abas", "new-tab", "Nova aba", ["<Ctrl>t"]),
